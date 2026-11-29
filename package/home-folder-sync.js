@@ -390,13 +390,20 @@ var b3dAccountModels = (function () {
   }
 
   // ── The account ──────────────────────────────────────────────────
+  // SIGNED OUT: an address from Boolean3d with nobody signed in carries #b3d-out=1 (and the door, for the site's public
+  // files): the account this tab kept its folder in is let go, as a desktop slicer stops syncing when you sign out; the
+  // folder stays in this browser. The door refusing the key (no_key: signed out elsewhere, the key dropped) does the same.
+  var KEY = 'b3d-slicer-home', SITE = 'b3d-slicer-site';
+  function unlink() { link = null; try { localStorage.removeItem(KEY); } catch (e) { /* no storage */ } }
   function readLink() {
-    var KEY = 'b3d-slicer-home';
     try {
       var h = new URLSearchParams(location.hash.slice(1));
-      if (h.get('b3d-key')) {
-        localStorage.setItem(KEY, JSON.stringify({ key: h.get('b3d-key'), door: h.get('b3d-door'), anon: h.get('b3d-anon') || '' }));
-        ['b3d-key', 'b3d-door', 'b3d-anon'].forEach(function (k) { h.delete(k); });
+      // Where the site's public files are (the Open box's Library): kept from any address that says.
+      if (/^https?:\/\//.test(h.get('b3d-door') || '')) localStorage.setItem(SITE, JSON.stringify({ door: h.get('b3d-door'), anon: h.get('b3d-anon') || '' }));
+      if (h.get('b3d-key')) localStorage.setItem(KEY, JSON.stringify({ key: h.get('b3d-key'), door: h.get('b3d-door'), anon: h.get('b3d-anon') || '' }));
+      else if (h.get('b3d-out')) { localStorage.removeItem(KEY); console.log('b3d home: signed out of Boolean3d: this folder is kept in this browser only'); }
+      if (['b3d-key', 'b3d-door', 'b3d-anon', 'b3d-out'].some(function (k) { return h.has(k); })) {
+        ['b3d-key', 'b3d-door', 'b3d-anon', 'b3d-out'].forEach(function (k) { h.delete(k); });
         history.replaceState(null, '', location.pathname + location.search + (String(h) ? '#' + h : ''));
       }
       var l = JSON.parse(localStorage.getItem(KEY) || 'null');
@@ -414,7 +421,7 @@ var b3dAccountModels = (function () {
     return ask(op, body)
       .then(function (r) { return r.json(); })
       .then(function (a) {
-        if (a && a.ok === false && a.code === 'no_key') { console.warn('b3d home: ' + a.error); link = null; }
+        if (a && a.ok === false && a.code === 'no_key') { console.warn('b3d home: ' + a.error); unlink(); }
         return a;
       });
   }
@@ -959,5 +966,13 @@ var b3dAccountModels = (function () {
     linked: function () { return !!link; }, idle: function () { return line; },
     ask: function (op, body) { return link ? ask(op, body || {}) : Promise.reject(new Error('not linked')); },
     beside: function (url) { return link ? beside(url) : url; },
+    // The site's public side (signed in or not): {rest, fns, anon} or null (never opened from Boolean3d).
+    site: function () {
+      var l = link;
+      if (!l) try { l = JSON.parse(localStorage.getItem(SITE) || 'null'); } catch (e) { l = null; }
+      if (!l || !/^https?:\/\//.test(l.door || '') || !l.anon) return null;
+      var base = l.door.replace(/\/functions\/v1\/.*$/, '');
+      return { rest: base + '/rest/v1', fns: base + '/functions/v1', storage: base + '/storage/v1', anon: l.anon };
+    },
   };
 })();

@@ -48,6 +48,7 @@
       // The key in the address is not kept yet when this runs first (home-folder-sync.js keeps it): read both.
       var hh = new URLSearchParams(location.hash.slice(1));
       if (hh.get('b3d-key')) return { key: hh.get('b3d-key'), door: hh.get('b3d-door'), anon: hh.get('b3d-anon') || '' };
+      if (hh.get('b3d-out')) return null;   // signed out of Boolean3d (home-folder-sync.js lets the account go)
       var l = JSON.parse(localStorage.getItem('b3d-slicer-home') || 'null');
       return l && l.key && /^https?:\/\//.test(l.door || '') ? l : null;
     } catch (e) { return null; }

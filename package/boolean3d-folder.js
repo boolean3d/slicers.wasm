@@ -24,6 +24,11 @@
 // projects (the copies in the home folder, kicad-pre.js). The program's picker writes what is picked under Uploads/ and
 // opens it by that name: the name handed back is the path from Uploads/ to the project file (../Projects/..), and the
 // bytes are the file's own, so nothing is copied. Shown signed out too (Examples, This computer).
+//
+// LIBRARY: anybody's published Boolean3d projects, signed in or not (a slicer opened from Boolean3d knows where the
+// site's public side is: home-folder-sync.js site()). Searched as the site's Library is (its hub_explore); a project
+// picked opens its model as a 3MF from the address the site's own Open in slicer uses (hub-print-file: an uploaded 3MF
+// as it is, an STL written as one), under the same download rule. Signed out, the box opens on it.
 (function () {
   if (typeof Module === 'undefined' || typeof HTMLInputElement === 'undefined') return;
   var APP = (location.pathname.split('/')[1] || 'slicer').replace(/[^\w-]/g, '');
@@ -34,6 +39,7 @@
   var bypass = false;
 
   function linked() { return !!(Module.b3dHome && Module.b3dHome.linked && Module.b3dHome.linked()); }
+  function site() { return !KICAD && Module.b3dHome && Module.b3dHome.site ? Module.b3dHome.site() : null; }
   // The box is only for a picker that takes a 3MF (open project, import), in KiCad a .kicad_pro (open a project): any
   // other (a G-code, a picture, a netlist) goes straight on.
   function takes(input) {
@@ -43,7 +49,7 @@
   }
 
   HTMLInputElement.prototype.click = function () {
-    if (this.type !== 'file' || bypass || (!KICAD && !linked()) || !takes(this)) return click.apply(this, arguments);
+    if (this.type !== 'file' || bypass || (!KICAD && !linked() && !site()) || !takes(this)) return click.apply(this, arguments);
     choose(this);
   };
   var FILE = KICAD ? /\.kicad_pro$/i : /\.3mf$/i;   // a project's files the box lists
@@ -102,7 +108,28 @@
   var DISK = '<svg width="16" height="16" viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" rx="1.5" fill="#dfe3e4" stroke="#8a9294"/><circle cx="12" cy="10" r="1" fill="#3a4244"/></svg>';
   function icon(svg) { var s = el('span', { style: 'display:inline-flex' }); s.innerHTML = svg; return s; }
 
-  var EXAMPLES = 'b3d-examples';
+  var EXAMPLES = 'b3d-examples', LIBRARY = 'b3d-library';
+  var GLOBE = '<svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="#e3f0fb" stroke="#4a86c5"/><path d="M1.5 8h13M8 1.5c-2.4 2.4-2.4 10.6 0 13M8 1.5c2.4 2.4 2.4 10.6 0 13" fill="none" stroke="#4a86c5"/></svg>';
+
+  /** The site's public side: a PostgREST call (GET with a query, or an RPC). */
+  function rest(s, op, body) {
+    return fetch(s.rest + '/' + op, { method: body ? 'POST' : 'GET', cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
+      headers: { apikey: s.anon, Authorization: 'Bearer ' + s.anon, 'Content-Type': 'application/json' } })
+      .then(function (r) { if (!r.ok) throw new Error('The Library answered ' + r.status + '.'); return r.json(); });
+  }
+  /** A published project's model as a 3MF: its bytes (the file the site's Open in slicer hands a slicer). */
+  function libraryFile(s, p) {
+    return rest(s, 'hub_project_files?project_id=eq.' + encodeURIComponent(p.id) + '&role=eq.model&select=id,name,format,print_path,created_at&order=created_at.asc').then(function (files) {
+      var f = files.filter(function (x) { return x.format === '3mf'; })[0]
+        || files.filter(function (x) { return x.format === 'stl' || x.print_path; })[0];
+      if (!f) throw new Error(p.title + ' has no model a slicer can open.');
+      return fetch(s.fns + '/hub-print-file', { method: 'POST', cache: 'no-store', body: JSON.stringify({ file: f.id }),
+        headers: { apikey: s.anon, Authorization: 'Bearer ' + s.anon, 'Content-Type': 'application/json' } });
+    }).then(function (r) { return r.json().then(function (a) {
+      if (!a || !a.url) throw new Error(a && a.code === 'NO_ACCESS' ? p.title + ' is not free to download.' : p.title + ' could not be made ready for the slicer.');
+      return fetch(a.url, { cache: 'no-store' });
+    }); }).then(function (r) { if (!r.ok) throw new Error(p.title + ' could not be fetched.'); return r.arrayBuffer(); });
+  }
   function choose(input) {
     if (!document.getElementById('b3dd-css')) document.head.appendChild(el('style', { id: 'b3dd-css' }, [CSS]));
     var folders = {}, parts = [], at = null, picked = null, busy = false, done = false;
@@ -160,6 +187,13 @@
       if (busy) return; busy = true; open.disabled = true;
       say.textContent = 'Opening ' + p.name + '…';
       if (p.example) return finish({ abs: p.abs });
+      if (p.library) return libraryFile(site(), p).then(function (b) {
+        console.log('b3d disk: Library ' + p.slug + ' ' + b.byteLength + ' bytes');
+        finish(new File([b], fileName({ name: p.title }), { type: 'model/3mf', lastModified: Date.now() }));
+      }).catch(function (e) {
+        busy = false; open.disabled = !picked;
+        say.textContent = e.message || 'The project could not be opened.';
+      });
       if (KICAD) return projects().open(p.folder).then(function (o) {
         var abs = o.dir + '/' + p.name;
         if (!Module.FS.analyzePath(abs).exists) throw new Error(p.name + ' could not be fetched.');
@@ -201,6 +235,8 @@
           title: f.owner ? f.name + ' (shared by ' + f.owner + ')' : f.name,
           onclick: function () { go(f.id); } }, [icon(FOLDER), f.name]));
       });
+      if (site()) side.appendChild(el('div', { class: 'b3dd-place' + (at === LIBRARY ? ' on' : ''), 'data-place': 'library',
+        title: 'Projects published on Boolean3d', onclick: function () { go(LIBRARY); } }, [icon(GLOBE), 'Library']));
       if (KICAD) side.appendChild(el('div', { class: 'b3dd-place' + (at === EXAMPLES ? ' on' : ''), 'data-place': 'examples',
         onclick: function () { go(EXAMPLES); } }, [icon(FOLDER), 'Examples']));
       side.appendChild(el('div', { class: 'b3dd-sep' }));
@@ -208,12 +244,45 @@
     }
     function pick(card, p) {
       Array.prototype.forEach.call(grid.querySelectorAll('.b3dd-item.on'), function (c) { c.classList.remove('on'); });
-      card.classList.add('on'); picked = p; open.disabled = busy; say.textContent = p.projectFile || p.example ? p.name : fileName(p);
+      card.classList.add('on'); picked = p; open.disabled = busy; say.textContent = p.library ? p.title : p.projectFile || p.example ? p.name : fileName(p);
+    }
+    var query = '', asked = 0;
+    function library() {
+      var s = site(), mine = ++asked;
+      var find = el('input', { type: 'search', placeholder: 'Search the Library', value: query, 'aria-label': 'Search the Library',
+        style: 'flex:1;min-width:0;border:1px solid #c9cfd1;border-radius:4px;padding:5px 8px;font:inherit' });
+      var timer = null;
+      find.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(function () { query = find.value.trim(); library(); }, 300); });
+      path.textContent = ''; path.style.display = 'flex'; path.style.gap = '8px'; path.style.alignItems = 'center';
+      path.appendChild(el('span', {}, ['Library']));
+      path.appendChild(find);
+      grid.textContent = '';
+      grid.appendChild(el('div', { class: 'b3dd-note' }, ['Looking in the Library…']));
+      rest(s, 'rpc/hub_explore', { p_q: query || null, p_sort: query ? 'relevant' : 'trending', p_limit: 48, p_offset: 0 }).then(function (a) {
+        if (done || at !== LIBRARY || mine !== asked) return;
+        grid.textContent = '';
+        var list = (a && a.projects || []).filter(function (p) { return p.isFree !== false && (p.formats || []).some(function (f) { return f === '3mf' || f === 'stl' || f === 'step'; }); });
+        list.forEach(function (p) {
+          var q = { library: true, id: p.id, slug: p.slug, title: p.title || 'Project', name: p.title || 'Project' };
+          var pic = p.cover ? (/^https?:/.test(p.cover) ? p.cover : s.storage + '/object/public/project-pictures/' + p.cover.split('/').map(encodeURIComponent).join('/')) : null;
+          var card = el('div', { class: 'b3dd-item', title: p.title, onclick: function () { pick(card, q); }, ondblclick: function () { take(q); } }, [
+            el('div', { class: 'b3dd-pic' }, [pic ? el('img', { crossorigin: 'anonymous', alt: '', loading: 'lazy', src: pic }) : null]),
+            el('div', { class: 'b3dd-name' }, [p.title || 'Project']), el('div', { class: 'b3dd-when' }, [p.owner ? 'By ' + p.owner : 'Boolean3d'])]);
+          grid.appendChild(card);
+        });
+        if (!list.length) grid.appendChild(el('div', { class: 'b3dd-note' }, [query ? 'Nothing in the Library matches \u201c' + query + '\u201d.' : 'The Library is empty.']));
+      }).catch(function (e) {
+        if (done || at !== LIBRARY || mine !== asked) return;
+        grid.textContent = '';
+        grid.appendChild(el('div', { class: 'b3dd-note' }, [e.message || 'The Library could not be reached.']));
+      });
+      setTimeout(function () { try { find.focus(); find.setSelectionRange(find.value.length, find.value.length); } catch (e) { /* gone */ } }, 0);
     }
     function go(id) {
       at = id; picked = null; open.disabled = true; say.textContent = '';
       drawSide();
-      path.textContent = '';
+      path.textContent = ''; path.style.display = '';
+      if (id === LIBRARY) return library();
       if (id === EXAMPLES) {
         path.appendChild(el('a', {}, ['Examples: KiCad\u2019s demo projects']));
         grid.textContent = '';
@@ -260,6 +329,8 @@
     drawSide();
     // Signed out, KiCad's box has its examples and the computer only.
     if (KICAD && !linked()) return go(EXAMPLES);
+    // Signed out: the Library (anybody's published projects) and the computer.
+    if (!linked()) return go(LIBRARY);
     grid.appendChild(el('div', { class: 'b3dd-note' }, [KICAD ? 'Loading your Boolean3d projects…' : 'Loading your Boolean3d parts…']));
     ask('disk', {}).then(function (r) { return r.json(); }).then(function (a) {
       if (done) return;
