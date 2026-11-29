@@ -75,10 +75,12 @@ if want check; then
   done_step check
 fi
 
+# What build-step.sh reads on the build machine (copied with this folder): every step that runs there needs it, the
+# package step too (--from package: node is put on PATH by NODE_ENV).
+printf 'BUILD_CAP=%q\nJOBS=%q\nNODE_ENV=%q\n' "${BUILD_CAP:-}" "$JOBS" "${NODE_ENV:-true}" > .build-env
 T0=$SECONDS
 if want build; then
   [ -z "$(git status --porcelain)" ] || echo "note: building the working tree, uncommitted changes included"
-  printf 'BUILD_CAP=%q\nJOBS=%q\nNODE_ENV=%q\n' "${BUILD_CAP:-}" "$JOBS" "${NODE_ENV:-true}" > .build-env
   build_copy_to ./ "src-$APP/" || fail build "copy to the build machine"
   build_run "bash src-$APP/tools/build-step.sh build $APP" || fail build "build.sh failed (log: build-$APP.log in the build folder; its first errors are above)"
   done_step build
