@@ -20,6 +20,11 @@ list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # --- libslic3r, exactly as the engine builds it --------------------------------------------------
 add_compile_options(-Wno-c++11-narrowing)
+# WebAssembly SIMD (128-bit) for every file of the program, the engine included: the compiler may vectorise loops
+# (Eigen, the AABB ray casts of seam placement, Clipper's scans). Every browser the slicers support has it (Chrome 91,
+# Firefox 89, Safari 16.4). slicer-threads-1130 measured it on his gearbox plate.
+add_compile_options(-msimd128)
+add_link_options(-msimd128)
 add_subdirectory("${ENGINE_SRC}" engine EXCLUDE_FROM_ALL)
 # The engine leaves out what FFF slicing never reaches; Bambu Studio's GUI does reach it (Plater, the 3D view,
 # the background slicer, the OBJ colour dialog), so the GUI build compiles those sources back into libslic3r.
@@ -591,8 +596,8 @@ configure_file("${ORCA_SRC}/src/platform/unix/fhs.hpp.in" "${CMAKE_BINARY_DIR}/p
 target_include_directories(bambu_app PRIVATE "${ORCA_SRC}/src" "${ORCA_SRC}/src/slic3r")
 target_include_directories(bambu_app SYSTEM PRIVATE "${CMAKE_BINARY_DIR}/platform")
 target_link_libraries(bambu_app PRIVATE libslic3r_gui libslic3r cereal::cereal)
-# The program sees min(cores, 8) cores on every thread (shared/js/tab-cores.js; replaces slice-threads.cpp, whose TBB-only
-# cap froze the first Slice on computers with more than 8 cores), the pool to match; pthread-spares.js keeps 8 loaded
+# The program sees min(cores, 24) cores on every thread (shared/js/tab-cores.js; replaces slice-threads.cpp, whose TBB-only
+# cap froze the first Slice on computers with more cores than the cap), the pool to match; pthread-spares.js keeps 8 loaded
 # spare workers so starting a thread never waits for a new Worker while the page thread is blocked.
 # Threads come from a pool made at start-up (a worker cannot start one later). TBB takes every hardware thread less
 # one; Bambu Studio's own threads (background slicer, HTTP, web requests, wx timers, printer agents: 11 at start-up,
@@ -604,7 +609,7 @@ target_link_options(bambu_app PRIVATE
     # GL library is linked for the transfer). The pool is one bigger: the main pthread itself takes a worker.
     -sJSPI -sPROXY_TO_PTHREAD -sOFFSCREENCANVAS_SUPPORT "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$GL"
     -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sINITIAL_MEMORY=256MB -sSTACK_SIZE=16MB -sMALLOC=mimalloc
-    "-sPTHREAD_POOL_SIZE=Math.min(navigator.hardwareConcurrency,8)+17" -sPTHREAD_POOL_SIZE_STRICT=2 -sDEFAULT_PTHREAD_STACK_SIZE=8MB
+    "-sPTHREAD_POOL_SIZE=Math.min(navigator.hardwareConcurrency,24)+17" -sPTHREAD_POOL_SIZE_STRICT=2 -sDEFAULT_PTHREAD_STACK_SIZE=8MB
     --emit-symbol-map -Wl,--error-limit=0
     -sUSE_WEBGL2=1 -sMAX_WEBGL_VERSION=2 -sMIN_WEBGL_VERSION=2 -sFULL_ES3=1
     -sEXPORTED_RUNTIME_METHODS=HEAP8,HEAPU8,HEAP32,HEAPF32,HEAPF64,FS,stringToNewUTF8 -sFORCE_FILESYSTEM=1

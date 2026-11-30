@@ -1,0 +1,37 @@
+diff --git a/src/slic3r/GUI/BackgroundSlicingProcess.cpp b/src/slic3r/GUI/BackgroundSlicingProcess.cpp
+--- a/src/slic3r/GUI/BackgroundSlicingProcess.cpp
++++ b/src/slic3r/GUI/BackgroundSlicingProcess.cpp
+@@ -235,7 +235,16 @@
+ 		m_gcode_result->reset();
+ 
+ 		BOOST_LOG_TRIVIAL(info) << boost::format("gcode_result reseted, will start print::process");
++#ifdef __EMSCRIPTEN__
++		// (b3d) the browser build reports each slicing phase's time on the console, as the desktop CLI writes them
++		// into result.json (BambuStudio.cpp, print->process(&slice_time)), so a slice can be compared phase by phase
++		std::unordered_map<std::string, long long> b3d_times;
++		const long long b3d_t0 = Slic3r::Utils::get_current_milliseconds_time_monotonic();
++		m_print->process(&b3d_times);
++		const long long b3d_t1 = Slic3r::Utils::get_current_milliseconds_time_monotonic();
++#else
+ 		m_print->process();
++#endif
+ 		BOOST_LOG_TRIVIAL(info) << boost::format("after print::process, send slicing complete event to gui...");
+ 		FilamentMapMode real_map_mode = m_current_plate->get_real_filament_map_mode(preset_bundle.project_config);
+ 		// Single-extruder multi-nozzle (N1X) only: the slicer derives filament_volume_map even in
+@@ -267,6 +276,16 @@
+ 		m_temp_output_path = this->get_current_plate()->get_tmp_gcode_path();
+ 		m_fff_print->export_gcode(m_temp_output_path, m_gcode_result, [this](const ThumbnailsParams& params) { return this->render_thumbnails(params); });
+ 		finalize_gcode();
++#ifdef __EMSCRIPTEN__
++		{
++			const long long b3d_t2 = Slic3r::Utils::get_current_milliseconds_time_monotonic();
++			std::string line = "B3D-SLICE-TIMES {\"process_ms\":" + std::to_string(b3d_t1 - b3d_t0) + ",\"export_ms\":" + std::to_string(b3d_t2 - b3d_t1) +
++				",\"threads\":" + std::to_string(std::thread::hardware_concurrency());
++			for (const auto &t : b3d_times) line += ",\"" + t.first + "\":" + std::to_string(t.second);
++			std::printf("%s}\n", line.c_str());
++			std::fflush(stdout);
++		}
++#endif
+ 		BOOST_LOG_TRIVIAL(info) << boost::format("export gcode finished");
+ 	}
+ 	if (this->set_step_started(bspsGCodeFinalize)) {
