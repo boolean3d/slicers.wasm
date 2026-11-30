@@ -9,9 +9,9 @@ diff --git a/src/slic3r/GUI/BackgroundSlicingProcess.cpp b/src/slic3r/GUI/Backgr
 +		// (b3d) the browser build reports each slicing phase's time on the console, as the desktop CLI writes them
 +		// into result.json (BambuStudio.cpp, print->process(&slice_time)), so a slice can be compared phase by phase
 +		std::unordered_map<std::string, long long> b3d_times;
-+		const long long b3d_t0 = Slic3r::Utils::get_current_milliseconds_time_monotonic();
++		const long long b3d_t0 = (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 +		m_print->process(&b3d_times);
-+		const long long b3d_t1 = Slic3r::Utils::get_current_milliseconds_time_monotonic();
++		const long long b3d_t1 = (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 +#else
  		m_print->process();
 +#endif
@@ -24,7 +24,7 @@ diff --git a/src/slic3r/GUI/BackgroundSlicingProcess.cpp b/src/slic3r/GUI/Backgr
  		finalize_gcode();
 +#ifdef __EMSCRIPTEN__
 +		{
-+			const long long b3d_t2 = Slic3r::Utils::get_current_milliseconds_time_monotonic();
++			const long long b3d_t2 = (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 +			std::string line = "B3D-SLICE-TIMES {\"process_ms\":" + std::to_string(b3d_t1 - b3d_t0) + ",\"export_ms\":" + std::to_string(b3d_t2 - b3d_t1) +
 +				",\"threads\":" + std::to_string(std::thread::hardware_concurrency());
 +			for (const auto &t : b3d_times) line += ",\"" + t.first + "\":" + std::to_string(t.second);
