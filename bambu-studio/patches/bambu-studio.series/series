@@ -18,3 +18,4 @@
 18-DropDown-cpp.patch
 19-WipeTowerDialog-cpp.patch
 20-ExtruderPanel-cpp.patch
+21-BackgroundSlicingProcess-times.patch
