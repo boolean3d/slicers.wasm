@@ -302,6 +302,31 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/GCodeViewer.cpp
                             if (b_advanced_gcode_viewer_enabled && gl_version >= 31) {
 #endif // __EMSCRIPTEN__")
 orca_gui_patch(libslic3r_gui slic3r/GUI/GLTexture.cpp
+    # The viewer's colour tables (tool, feature, range colours) are RGBA8 textures it fills with float data: desktop
+    # OpenGL converts, WebGL2 refuses the pair (INVALID_OPERATION) and they stayed empty: every path drew black. Here
+    # the floats are made bytes first, as the desktop driver does.
+    FIND "    GLenum pixel_data_type = OpenGLManager::get_pixel_data_type(m_pixel_data_type);
+"
+    REPLACE "    GLenum pixel_data_type = OpenGLManager::get_pixel_data_type(m_pixel_data_type);
+#ifdef __EMSCRIPTEN__
+    if (internal_format == GL_RGBA8 && pixel_data_type == GL_FLOAT)
+        pixel_data_type = GL_UNSIGNED_BYTE;
+#endif // __EMSCRIPTEN__
+"
+    FIND "    glsafe(::glTexSubImage2D(target, tLevel, tXOffset, tYOffset, tWidth, tHeight, tFormat, tType, tpPixelBufferDesc->get_buffer().data()));"
+    REPLACE "#ifdef __EMSCRIPTEN__
+    if (m_internal_format == ETextureFormat::RGBA8 && tType == GL_FLOAT) {
+        const std::vector<uint8_t> &raw = tpPixelBufferDesc->get_buffer();
+        std::vector<uint8_t> bytes(raw.size() / sizeof(float));
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            float f;
+            std::memcpy(&f, raw.data() + i * sizeof(float), sizeof(float));
+            bytes[i] = uint8_t(std::clamp(f, 0.f, 1.f) * 255.f + 0.5f);
+        }
+        glsafe(::glTexSubImage2D(target, tLevel, tXOffset, tYOffset, tWidth, tHeight, tFormat, GL_UNSIGNED_BYTE, bytes.data()));
+    } else
+#endif // __EMSCRIPTEN__
+    glsafe(::glTexSubImage2D(target, tLevel, tXOffset, tYOffset, tWidth, tHeight, tFormat, tType, tpPixelBufferDesc->get_buffer().data()));"
     FIND "bool GLTexture::set_buffer(const std::vector<float>& t_buffer)
 {
     if (m_sampler_type != ESamplerType::SamplerBuffer) {
