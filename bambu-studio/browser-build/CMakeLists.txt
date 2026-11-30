@@ -247,6 +247,15 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/OpenGLManager.cpp
             s_framebuffers_type = EFramebufferType::Arb;
 #else
             s_framebuffers_type = EFramebufferType::Unknown;
+#endif // __EMSCRIPTEN__"
+    # a buffer sampler is a 2D texture in the browser (GLTexture::set_buffer, below)
+    FIND "    case ESamplerType::SamplerBuffer:
+        target = GL_TEXTURE_BUFFER;"
+    REPLACE "    case ESamplerType::SamplerBuffer:
+#ifdef __EMSCRIPTEN__
+        target = GL_TEXTURE_2D;
+#else
+        target = GL_TEXTURE_BUFFER;
 #endif // __EMSCRIPTEN__")
 
 # 2.9's texture import window (a model with a picture on it) draws its preview with OpenGL 1 calls. The browser's
@@ -258,8 +267,8 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/TextureImportDialog.cpp
         glShadeModel(GL_SMOOTH);
 #endif // __EMSCRIPTEN__")
 
-# WebGL2 = OpenGL ES 3.0, below Bambu's 3.1 line: Bambu takes its own pre-3.1 path everywhere (legacy G-code
-# renderer, no texture-buffer shaders). Its shader files for that path are GLSL 1.10; the browser compiles
+# WebGL2 = OpenGL ES 3.0, below Bambu's 3.1 line: Bambu takes its own pre-3.1 path everywhere but the G-code
+# viewer (below: the advanced one, its texture buffers as 2D textures). Its shader files for that path are GLSL 1.10; the browser compiles
 # GLSL ES only, so the shaders come from shaders/ES (see below) instead of shaders/110.
 orca_gui_patch(libslic3r_gui slic3r/GUI/GLShadersManager.cpp
     FIND "    const std::string glsl_version_prefix = gl31 ? \"140/\" : \"110/\";"
@@ -267,7 +276,75 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/GLShadersManager.cpp
     const std::string glsl_version_prefix = \"ES/\";
 #else
     const std::string glsl_version_prefix = gl31 ? \"140/\" : \"110/\";
+#endif // __EMSCRIPTEN__"
+    # the advanced G-code viewer's shaders too (shaders/ES/gcode*, below)
+    FIND "    if (gl31) {
+        valid &= append_shader(\"gcode\","
+    REPLACE "#ifdef __EMSCRIPTEN__
+    if (true) {
+#else
+    if (gl31) {
+#endif // __EMSCRIPTEN__
+        valid &= append_shader(\"gcode\",")
+
+# The layer preview: Bambu's advanced G-code viewer (AdvancedRenderer, its desktop default) instead of the legacy one.
+# The legacy viewer rebuilds its draw lists for the whole print on every layer step (LegacyRenderer::set_layers_z_range
+# -> refresh_render_paths), so scrubbing the layer slider redid that work per key; the advanced one keeps each layer's
+# moves on the card and a step only moves a range (AdvancedRenderer::set_layers_z_range). It needs texture buffers
+# (OpenGL 3.1), which WebGL2 (ES 3.0) lacks: here a buffer is a 2D float texture, texel i at (i % 2048, i / 2048),
+# as PrusaSlicer's libvgcode does on OpenGL ES (its texture buffers are 2D textures there); the ES copies of the gcode
+# shaders read it so (b3d_fetch, below).
+orca_gui_patch(libslic3r_gui slic3r/GUI/GCodeViewer.cpp
+    FIND "                            if (b_advanced_gcode_viewer_enabled && gl_version >= 31) {"
+    REPLACE "#ifdef __EMSCRIPTEN__
+                            if (b_advanced_gcode_viewer_enabled && gl_version >= 30) {
+#else
+                            if (b_advanced_gcode_viewer_enabled && gl_version >= 31) {
 #endif // __EMSCRIPTEN__")
+orca_gui_patch(libslic3r_gui slic3r/GUI/GLTexture.cpp
+    FIND "bool GLTexture::set_buffer(const std::vector<float>& t_buffer)
+{
+    if (m_sampler_type != ESamplerType::SamplerBuffer) {
+        return false;
+    }
+"
+    REPLACE "bool GLTexture::set_buffer(const std::vector<float>& t_buffer)
+{
+    if (m_sampler_type != ESamplerType::SamplerBuffer) {
+        return false;
+    }
+#ifdef __EMSCRIPTEN__
+    {
+        const uint32_t row = 2048;
+        const uint32_t comps = m_internal_format == ETextureFormat::RG32F ? 2 : m_internal_format == ETextureFormat::R32F ? 1 : 4;
+        const GLenum   fmt   = comps == 2 ? GL_RG : comps == 1 ? GL_RED : GL_RGBA;
+        const size_t   texels = t_buffer.size() / comps;
+        if (texels == 0)
+            return false;
+        const uint32_t w = uint32_t(std::min<size_t>(texels, row));
+        const uint32_t h = uint32_t((texels + row - 1) / row);
+        glsafe(::glBindTexture(GL_TEXTURE_2D, m_id));
+        glsafe(::glPixelStorei(GL_UNPACK_ALIGNMENT, 4));
+        const GLenum internal_format = OpenGLManager::get_texture_format(m_internal_format);
+        if (w != m_width || h != m_height || m_buffer_id == UINT32_MAX) {
+            glsafe(::glTexImage2D(GL_TEXTURE_2D, 0, internal_format, w, h, 0, fmt, GL_FLOAT, nullptr));
+            glsafe(::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST));
+            glsafe(::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
+            m_width = w; m_height = h;
+            m_buffer_id = 0; // marks \"sized\"; there is no buffer object here
+        }
+        const size_t full = texels / row;          // whole rows, then the last partial row
+        if (full > 0)
+            glsafe(::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, row, GLsizei(full), fmt, GL_FLOAT, t_buffer.data()));
+        if (texels % row != 0 || full == 0)
+            glsafe(::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GLsizei(full), GLsizei(full == 0 ? texels : texels % row), 1, fmt, GL_FLOAT,
+                                     t_buffer.data() + full * row * comps));
+        glsafe(::glBindTexture(GL_TEXTURE_2D, 0));
+        m_buffer_size = t_buffer.size() * sizeof(float);
+        return true;
+    }
+#endif // __EMSCRIPTEN__
+")
 
 # (2.9: Bambu's own test for the transfer-progress callback now reads LIBCURL_VERSION_NUM, so our fix for it is gone.)
 orca_gui_patch(libslic3r_gui slic3r/Utils/Http.cpp
@@ -537,21 +614,30 @@ bool b3d_camera_fullscreen(wxWindow *);
 set(BAMBU_RESOURCES_PRELOAD images fonts info printers data flush filament_mixing calib tooltip handy_models model
     profiles_template shapes custom_gcodes dailytip cert web hms i18n "profiles" CACHE STRING "resources/ folders preloaded")
 # Bambu's GLSL 1.40 shaders are in/out style, so ES 3.00 copies are the same text under "#version 300 es" with
-# default precisions. gcode*.{vs,fs} (texture buffers, the 3.1+ advanced viewer) are left out: not on ES 3.0.
+# default precisions. gcode*.{vs,fs} are the advanced G-code viewer's (its layer slider only moves a range; the
+# legacy viewer rebuilt its draw lists on every layer step): they read texture buffers, which ES 3.0 lacks, so in
+# their copies a buffer sampler is a 2D texture, texel i at (i % 2048, i / 2048), as GLTexture::set_buffer fills it
+# in the browser (orca_gui_patch of GLTexture.cpp above).
 set(_es "${CMAKE_BINARY_DIR}/shaders-ES")
 file(MAKE_DIRECTORY "${_es}")
 file(GLOB _gl140 "${ORCA_SRC}/resources/shaders/140/*")
 foreach (f IN LISTS _gl140)
     get_filename_component(n "${f}" NAME)
-    if (n MATCHES "^gcode")
-        continue ()
-    endif ()
     file(READ "${f}" text)
     string(FIND "${text}" "#version 140" at)
     if (NOT at EQUAL 0)
         message(FATAL_ERROR "${f} does not start with #version 140")
     endif ()
     string(REPLACE "#version 140" "#version 300 es\nprecision highp float;\nprecision highp int;" text "${text}")
+    if (n MATCHES "^gcode")
+        string(REPLACE "uniform samplerBuffer " "uniform highp sampler2D " text "${text}")
+        string(REGEX REPLACE "texelFetch\\((s_[a-z_]+_texture), " "b3d_fetch(\\1, " text "${text}")
+        string(REPLACE "precision highp int;" "precision highp int;\nvec4 b3d_fetch(highp sampler2D s, int i) { return texelFetch(s, ivec2(i % 2048, i / 2048), 0); }" text "${text}")
+        string(FIND "${text}" "samplerBuffer" left)
+        if (NOT left EQUAL -1)
+            message(FATAL_ERROR "${f}: a samplerBuffer is left in its ES copy")
+        endif ()
+    endif ()
     # "sample" is reserved in GLSL ES 3.00 (gaussian_blur33, silhouette_composite name a function so)
     string(REGEX REPLACE "([^A-Za-z0-9_])sample\\(" "\\1sample_at(" text "${text}")
     file(WRITE "${_es}/${n}" "${text}")
