@@ -302,6 +302,40 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/GCodeViewer.cpp
                             if (b_advanced_gcode_viewer_enabled && gl_version >= 31) {
 #endif // __EMSCRIPTEN__")
 orca_gui_patch(libslic3r_gui slic3r/GUI/GLTexture.cpp
+    # A buffer texture (2D here) is made and filled while the viewer draws, with the colour table already bound to
+    # unit 0 as a 2D texture. On the desktop that work binds GL_TEXTURE_BUFFER and leaves unit 0 alone; here it binds
+    # GL_TEXTURE_2D, so it puts back whatever 2D texture the active unit had (else lower layers drew black mid-drag).
+    FIND "    GLenum target = OpenGLManager::get_target(m_sampler_type);
+
+    glsafe(::glBindTexture(target, m_id));
+    glsafe(::glPixelStorei(GL_UNPACK_ALIGNMENT, 1));
+
+    switch (target)"
+    REPLACE "    GLenum target = OpenGLManager::get_target(m_sampler_type);
+#ifdef __EMSCRIPTEN__
+    GLint b3d_was_bound = 0;
+    if (m_sampler_type == ESamplerType::SamplerBuffer)
+        glsafe(::glGetIntegerv(GL_TEXTURE_BINDING_2D, &b3d_was_bound));
+#endif // __EMSCRIPTEN__
+
+    glsafe(::glBindTexture(target, m_id));
+    glsafe(::glPixelStorei(GL_UNPACK_ALIGNMENT, 1));
+
+    switch (target)"
+    FIND "    glsafe(::glBindTexture(target, 0));
+}
+
+void GLTexture::set_image"
+    REPLACE "#ifdef __EMSCRIPTEN__
+    if (m_sampler_type == ESamplerType::SamplerBuffer) {
+        glsafe(::glBindTexture(target, GLuint(b3d_was_bound)));
+        return;
+    }
+#endif // __EMSCRIPTEN__
+    glsafe(::glBindTexture(target, 0));
+}
+
+void GLTexture::set_image"
     # The viewer's colour tables (tool, feature, range colours) are RGBA8 textures it fills with float data: desktop
     # OpenGL converts, WebGL2 refuses the pair (INVALID_OPERATION) and they stayed empty: every path drew black. Here
     # the floats are made bytes first, as the desktop driver does.
@@ -348,6 +382,8 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/GLTexture.cpp
             return false;
         const uint32_t w = uint32_t(std::min<size_t>(texels, row));
         const uint32_t h = uint32_t((texels + row - 1) / row);
+        GLint was_bound = 0;   // the colour table may be bound on the active unit (see build above)
+        glsafe(::glGetIntegerv(GL_TEXTURE_BINDING_2D, &was_bound));
         glsafe(::glBindTexture(GL_TEXTURE_2D, m_id));
         glsafe(::glPixelStorei(GL_UNPACK_ALIGNMENT, 4));
         const GLenum internal_format = OpenGLManager::get_texture_format(m_internal_format);
@@ -364,7 +400,7 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/GLTexture.cpp
         if (texels % row != 0 || full == 0)
             glsafe(::glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GLsizei(full), GLsizei(full == 0 ? texels : texels % row), 1, fmt, GL_FLOAT,
                                      t_buffer.data() + full * row * comps));
-        glsafe(::glBindTexture(GL_TEXTURE_2D, 0));
+        glsafe(::glBindTexture(GL_TEXTURE_2D, GLuint(was_bound)));
         m_buffer_size = t_buffer.size() * sizeof(float);
         return true;
     }
