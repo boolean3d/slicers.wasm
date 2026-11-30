@@ -19,3 +19,5 @@
 19-WipeTowerDialog-cpp.patch
 20-ExtruderPanel-cpp.patch
 21-BackgroundSlicingProcess-times.patch
+22-GCode-export-times.patch
+23-SeamPlacer-keep-unchanged.patch

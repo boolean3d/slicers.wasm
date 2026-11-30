@@ -1,0 +1,61 @@
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -2000,6 +2000,12 @@
+     return bbox;
+ }
+ 
++#ifdef __EMSCRIPTEN__
++// (b3d) the browser build writes where its G-code export spends its time on the console (B3D-EXPORT-TIMES), next to
++// BackgroundSlicingProcess's B3D-SLICE-TIMES: seam placement, the layers, the G-code processor's pass
++namespace { long long b3d_ms() { return (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
++            long long b3d_seam_ms = 0, b3d_seam_end = 0; }
++#endif
+ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* result, ThumbnailsGeneratorCallback thumbnail_cb)
+ {
+     PROFILE_CLEAR();
+@@ -2066,7 +2072,15 @@
+ 
+     try {
+         m_placeholder_parser_failed_templates.clear();
++#ifdef __EMSCRIPTEN__
++        const long long b3d_t0 = b3d_ms();
++#endif
+         this->_do_export(*print, file, thumbnail_cb);
++#ifdef __EMSCRIPTEN__
++        const long long b3d_t1 = b3d_ms();
++        std::printf("B3D-EXPORT-TIMES {\"before_seams_ms\":%lld,\"seams_ms\":%lld,\"layers_ms\":%lld}\n", b3d_seam_ms - b3d_t0, b3d_seam_end - b3d_seam_ms, b3d_t1 - b3d_seam_end);
++        std::fflush(stdout);
++#endif
+         file.flush();
+         if (file.is_error()) {
+             // Report the real OS error (e.g. "No space left on device", "Permission
+@@ -2156,7 +2170,14 @@
+                                                  m_print->get_physical_unprintable_filaments(m_print->get_slice_used_filaments(false)));
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    const long long b3d_f0 = b3d_ms();
++#endif
+     m_processor.finalize(true);
++#ifdef __EMSCRIPTEN__
++    std::printf("B3D-EXPORT-TIMES {\"processor_finalize_ms\":%lld}\n", b3d_ms() - b3d_f0);
++    std::fflush(stdout);
++#endif
+ //    DoExport::update_print_estimated_times_stats(m_processor, print->m_print_statistics);
+     DoExport::update_print_estimated_stats(m_processor, m_writer.extruders(), print->m_print_statistics);
+     // check the print mass was within limit
+@@ -3291,7 +3312,13 @@
+ 
+     // Collect custom seam data from all objects.
+     std::function<void(void)> throw_if_canceled_func = [&print]() { print.throw_if_canceled(); };
++#ifdef __EMSCRIPTEN__
++    b3d_seam_ms = b3d_ms();
++#endif
+     m_seam_placer.init(print, throw_if_canceled_func);
++#ifdef __EMSCRIPTEN__
++    b3d_seam_end = b3d_ms();
++#endif
+ 
+     // BBS: get path for change filament
+     if (m_writer.multiple_extruders) {

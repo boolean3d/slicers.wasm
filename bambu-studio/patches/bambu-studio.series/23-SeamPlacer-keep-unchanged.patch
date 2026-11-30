@@ -1,0 +1,116 @@
+diff --git a/src/libslic3r/GCode/SeamPlacer.hpp b/src/libslic3r/GCode/SeamPlacer.hpp
+--- a/src/libslic3r/GCode/SeamPlacer.hpp
++++ b/src/libslic3r/GCode/SeamPlacer.hpp
+@@ -6,6 +6,7 @@
+ #include <memory>
+ #include <atomic>
+ #include <algorithm>
++#include <string>
+ 
+ #include "libslic3r/libslic3r.h"
+ #include "libslic3r/ExPolygon.hpp"
+@@ -199,11 +200,17 @@
+     // The following data structures hold all perimeter points for all PrintObject.
+     std::unordered_map<const PrintObject *, PrintObjectSeamData> m_seam_per_object;
+ 
++    SeamPlacer() = default;
++    // (b3d) hands the seams of every object it finished back to the seam cache (SeamPlacer.cpp), for the next export
++    ~SeamPlacer();
++
+     void init(const Print &print, std::function<void(void)> throw_if_canceled_func);
+ 
+     void place_seam(const Layer *layer, ExtrusionLoop &loop, bool external_first, const Point &last_pos, bool &satisfy_angle_threshold) const;
+ 
+ private:
++    // (b3d) the objects init() finished, with the cache key they were computed for
++    std::vector<std::pair<const PrintObject *, std::string>> m_b3d_finished;
+     void gather_seam_candidates(const PrintObject *po, const SeamPlacerImpl::GlobalModelInfo &global_model_info, const SeamPosition configured_seam_preference);
+     void calculate_candidates_visibility(const PrintObject *po, const SeamPlacerImpl::GlobalModelInfo &global_model_info);
+     void calculate_overhangs_and_layer_embedding(const PrintObject *po);
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -6,6 +6,8 @@
+ #include <random>
+ #include <algorithm>
+ #include <queue>
++#include <mutex>
++#include <sstream>
+ 
+ #include "libslic3r/AABBTreeLines.hpp"
+ #include "libslic3r/KDTreeIndirect.hpp"
+@@ -1705,13 +1707,66 @@
+     }
+ }
+ 
++// (b3d) Seams of objects that did not change are kept from one G-code export to the next. The desktop places the seams
++// of every object again at every export: moving one part and slicing again redid all of them (his 12-part gearbox plate:
++// 2.3 s of a 5 s export at 20 threads, 6.8 s of 10 s at 4). An object's seams depend only on its own perimeters (any
++// re-run of one of its steps gives that step a new timestamp), on its seam settings, its volumes, their seam painting and
++// its own transformation without the position on the bed; the key holds all of it, so a changed object is placed again.
++// The data moves into the export and back (never copied: each layer's KD tree points into its own points).
++namespace {
++struct B3dSeamCacheEntry { std::string key; PrintObjectSeamData data; };
++std::mutex                                                      b3d_seam_cache_mutex;
++std::unordered_map<const PrintObject *, B3dSeamCacheEntry>      b3d_seam_cache;
++
++std::string b3d_seam_key(const PrintObject *po)
++{
++    std::ostringstream k;
++    k << po->id().id;
++    for (int step = 0; step < int(posCount); ++step) {
++        const auto st = po->step_state_with_timestamp(PrintObjectStep(step));
++        k << ' ' << int(st.state) << ':' << st.timestamp;
++    }
++    for (const char *opt : {"seam_position", "seam_embedded_headroom", "seam_placement_away_from_overhangs", "scarf_angle_threshold"})
++        k << ' ' << (po->config().has(opt) ? po->config().opt_serialize(opt) : std::string("-"));
++    k << ' ' << po->print()->config().print_in_clockwise.value;
++    const Transform3d t = po->trafo_centered();
++    for (int i = 0; i < 16; ++i) k << ' ' << t.matrix().data()[i];
++    for (const ModelVolume *mv : po->model_object()->volumes) {
++        k << " v" << mv->id().id << ':' << int(mv->type()) << ':' << mv->seam_facets.timestamp();
++        for (int i = 0; i < 16; ++i) k << ' ' << mv->get_matrix().matrix().data()[i];
++    }
++    return k.str();
++}
++} // namespace
++
++SeamPlacer::~SeamPlacer()
++{
++    std::unordered_map<const PrintObject *, B3dSeamCacheEntry> next;
++    for (auto &[po, key] : m_b3d_finished)
++        if (auto it = m_seam_per_object.find(po); it != m_seam_per_object.end())
++            next[po] = B3dSeamCacheEntry{std::move(key), std::move(it->second)};
++    std::lock_guard<std::mutex> lock(b3d_seam_cache_mutex);
++    b3d_seam_cache = std::move(next);   // objects not in this export are let go
++}
++
+ void SeamPlacer::init(const Print &print, std::function<void(void)> throw_if_canceled_func)
+ {
+     using namespace SeamPlacerImpl;
+     m_seam_per_object.clear();
++    m_b3d_finished.clear();
+ 
+     for (const PrintObject *po : print.objects()) {
+         throw_if_canceled_func();
++        std::string b3d_key = b3d_seam_key(po);
++        {
++            std::lock_guard<std::mutex> lock(b3d_seam_cache_mutex);
++            if (auto it = b3d_seam_cache.find(po); it != b3d_seam_cache.end() && it->second.key == b3d_key) {
++                m_seam_per_object.emplace(po, std::move(it->second.data));
++                b3d_seam_cache.erase(it);
++                m_b3d_finished.emplace_back(po, std::move(b3d_key));
++                continue;
++            }
++        }
+         SeamPosition   configured_seam_preference = po->config().seam_position.value;
+         SeamComparator comparator{configured_seam_preference};
+ 
+@@ -1770,6 +1825,7 @@
+ #ifdef DEBUG_FILES
+         debug_export_points(m_seam_per_object[po].layers, po->bounding_box(), comparator);
+ #endif
++        m_b3d_finished.emplace_back(po, std::move(b3d_key));
+     }
+ 
+ }

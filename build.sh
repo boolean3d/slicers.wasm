@@ -66,9 +66,11 @@ run() { docker run --rm ${BUILD_CAP:-} -e JOBS=$JOBS "$@" -v "$W":/w -w /w $IMAG
 # stamp: what a tree was made from (a pin and the patches to it); aside: a tree set aside as <dir>.old
 stamp() { { echo "$1"; [ -e "$2" ] && find "$2" -type f | sort | xargs cat; } 2>/dev/null | sha256sum | cut -c1-16; }
 aside() { CMD="[ ! -e /w/$1 ] || { rm -rf /w/$1.old; mv /w/$1 /w/$1.old; }"; run; }
-# A fresh copy (the container sees only /w); removed in the container, since earlier runs leave its files in there.
-CMD="rm -rf /w/browser-port"; run
-cp -r "$HERE/$FOLDER" browser-port
+# This repository's folder for the app, as /w/browser-port (the container sees only /w). Only files whose bytes changed are
+# copied (rsync -c), so the rest keep their times: a fresh copy each run gave every shim header a new time and recompiled
+# all of the GUI (~20 min) for a one-file change. Files earlier runs left in there as root are handed back first.
+CMD="[ ! -e /w/browser-port ] || chown -R $(id -u):$(id -g) /w/browser-port"; run
+rsync -rlc --delete "$HERE/$FOLDER/" browser-port/
 # PrusaSlicer's GUI libraries OpenSSL and curl are built by the same script as Bambu Studio's
 if [ $APP = prusa ]; then cp "$HERE/bambu-studio/browser-build/build-gui-libraries.sh" browser-port/browser-build/; fi
 # wxWidgets carries a stamp too (its commit and patches/wxwidgets.patch): a changed patch makes the tree again, else the
@@ -92,17 +94,36 @@ at() {  # url ref dir
 # and the build folder with it, so nothing compiled against the old source is linked in.
 SRC_STAMP="$SRC_TAG $(stamp "$SRC_TAG" "$HERE/$FOLDER/patches/$SRC_PATCH")"
 ENG_STAMP="$ENG_COMMIT $(stamp "$ENG_COMMIT" "$HERE/$FOLDER/patches/muon3d-engine.patch")"
+# Same tag, other patches (a patch added or changed): the tree is made again beside it ($SRC_DIR.next) and only the files
+# whose bytes differ are copied over, so everything else keeps its time and the build recompiles only what the changed
+# patches touch (setting the whole tree aside recompiled all of Bambu Studio, ~30 min, for a one-file patch). A file a
+# patch removes is removed. Another tag still sets the tree and the build folder aside.
+apply_patches() {  # dir
+  if [ -d "$HERE/$FOLDER/patches/$SRC_PATCH" ]; then
+    # a series: one patch per file, applied in the order of its "series" file; the first that no longer applies stops the build by name
+    while read -r p; do
+      git -C $1 apply --whitespace=nowarn "$HERE/$FOLDER/patches/$SRC_PATCH/$p" ||
+        { echo "PATCH NO LONGER APPLIES: $FOLDER/patches/$SRC_PATCH/$p (on $SRC_TAG)" >&2; rm -rf $1; exit 3; }
+    done < "$HERE/$FOLDER/patches/$SRC_PATCH/series"
+  elif [ -n "$SRC_PATCH" ]; then git -C $1 apply --whitespace=nowarn "$HERE/$FOLDER/patches/$SRC_PATCH"; fi
+}
+if [ -d $SRC_DIR ] && [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ] && [ "$(cut -d' ' -f1 $SRC_DIR.stamp 2>/dev/null)" = "$SRC_TAG" ] &&
+   git -C $SRC_DIR rev-parse -q --verify HEAD > /dev/null; then
+  echo "source: $SRC_DIR has other patches; changed files only"
+  rm -rf $SRC_DIR.next && git clone -q --no-checkout $SRC_DIR $SRC_DIR.next && git -C $SRC_DIR.next checkout -q "$(git -C $SRC_DIR rev-parse HEAD)"
+  apply_patches $SRC_DIR.next
+  files() { (cd $SRC_DIR.next && { git ls-files -z; git ls-files -z --others --exclude-standard; }); }   # -z: names as they are (Bambu has non-ASCII ones)
+  files | rsync -lc --from0 --files-from=- $SRC_DIR.next/ $SRC_DIR/
+  (cd $SRC_DIR.next && git ls-files -z --deleted) | while IFS= read -r -d '' f; do rm -f "$SRC_DIR/$f"; done
+  n=$(files | rsync -lcn --from0 --out-format=%n --files-from=- $SRC_DIR.next/ $SRC_DIR/ | wc -l)
+  [ "$n" = 0 ] || { echo "source: $n files still differ after the copy" >&2; exit 3; }
+  rm -rf $SRC_DIR.next; echo "$SRC_STAMP" > $SRC_DIR.stamp
+fi
 if [ -d $SRC_DIR ] && [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ]; then echo "source: $SRC_DIR is not $SRC_TAG with today's patches; set aside"; aside $SRC_DIR; aside ${OUT%%/*}; fi
 if [ -d $ENG_DIR ] && [ $APP != prusa ] && [ "$(cat $ENG_DIR.stamp 2>/dev/null)" != "$ENG_STAMP" ]; then echo "engine: $ENG_DIR is not today's; set aside"; aside $ENG_DIR; aside ${OUT%%/*}; fi
 if [ ! -d $SRC_DIR ]; then
   at $SRC_URL $SRC_TAG $SRC_DIR
-  if [ -d "$HERE/$FOLDER/patches/$SRC_PATCH" ]; then
-    # a series: one patch per file, applied in the order of its "series" file; the first that no longer applies stops the build by name
-    while read -r p; do
-      git -C $SRC_DIR apply --whitespace=nowarn "$HERE/$FOLDER/patches/$SRC_PATCH/$p" ||
-        { echo "PATCH NO LONGER APPLIES: $FOLDER/patches/$SRC_PATCH/$p (on $SRC_TAG)" >&2; rm -rf $SRC_DIR; exit 3; }
-    done < "$HERE/$FOLDER/patches/$SRC_PATCH/series"
-  elif [ -n "$SRC_PATCH" ]; then git -C $SRC_DIR apply --whitespace=nowarn "$HERE/$FOLDER/patches/$SRC_PATCH"; fi
+  apply_patches $SRC_DIR
   echo "$SRC_STAMP" > $SRC_DIR.stamp
 fi
 if [ $APP = anycubic ] && [ ! -d open-plugins ]; then
