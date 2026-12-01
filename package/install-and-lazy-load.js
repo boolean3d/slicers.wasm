@@ -7,18 +7,19 @@
 // The fonts the program never opens itself (the Japanese, Korean and symbol faces the port hands to the browser) are
 // FontFaces by address, with the unicode-range their own character map covers: the browser downloads one the first
 // time text needs it. The face of the program's language is loaded before the program starts, as the port does.
-// Installed in the browser, like a program on a computer: the first visit downloads EVERY file
-// of the version (the start files, every file listed here, the fonts, the web pages' files) into the origin's private
-// file system (OPFS, see the install below) behind an install screen ("Downloading Bambu Studio, 120 of 170 MB"), and only
-// then loads the program's script (<program>.js, named by the page). Every later visit reads everything from there: no file ever waits on the network, offline
-// included. A file read synchronously comes from its copy as a blob: address (a synchronous request never reaches a
+// Installed in the browser, like a program on a computer: EVERY file of the version (the start files, every file listed
+// here, the fonts, the web pages' files) is downloaded into the origin's private file system (OPFS, see the install
+// below). The first visit does not wait for it: the program's script (<program>.js, named by the page) is loaded at once
+// and starts from the network (its start download, "Downloading 9 of 15 MB"), and the install runs in the background
+// once the program's main window is up. Every later visit reads everything from there: no file ever waits on the network,
+// offline included. A file read synchronously comes from its copy as a blob: address (a synchronous request never reaches a
 // service worker, but a blob: address is read from the browser's own storage); the service worker (wxwebview-sw.js +
 // slicer-cache-service-worker.js) answers every other request from the same copy. A new version downloads only the files whose
 // content changed: the others are kept (files are stored by content), the rest of the previous version is dropped. The browser
 // is asked to keep the storage (navigator.storage.persist()). Without OPFS (or when it is full) the program
 // starts anyway and fetches a file the first time it is read, as before.
-// Once the program is up, the files its screens show (pictures, HMS pictures and texts, its translations, the maker's
-// own profiles) are put in place from the copy in the background, so their first read costs nothing at all.
+// Once the program's main window is up, the files its screens show (pictures, HMS pictures and texts, its translations, the
+// maker's own profiles) are put in place from the copy in the background, so their first read costs nothing at all.
 (function () {
   var L = window.SLICER_FILES;
   if (!L) return;
@@ -184,13 +185,20 @@
       });
     });
   }
+  // A visit without a whole copy (the first visit, a new version, a copy that is not whole) does not wait for it: the
+  // program starts from the network at once, as without OPFS (its start download, 28 MB, and the few files it reads
+  // while starting), and the install runs in the background once its main window is up (later). Waiting for the whole
+  // install first (162 MB sent, 486 MB written) was 80% of a first visit: 72 s of 90 s on a one-core laptop on a 25 Mbit
+  // line, 19.6 s of 25 s on a fast one. What the install downloads after the start comes from the browser's HTTP
+  // cache when the program already fetched it.
+  var later = null;   // the background install: function () -> promise
   function install() {
     var s, list = installList();
     return store().then(function (st) {
       if (!st) return null;
       s = st;
       return readJson(s.app, L.cache + '.json').then(function (done) {
-        if (!(done && done.complete && done.files)) return fillStore(s, list).then(function () { return s; });
+        if (!(done && done.complete && done.files)) { later = function () { return fillStore(s, list, true); }; return null; }
         // Complete: the start files (the program itself) checked by size on every visit, a few handles; a short one
         // (an install by a loader before the whole-object rule) sends the install over again, which keeps the whole objects.
         return Promise.all((L.startFiles || []).map(function (f) {
@@ -199,8 +207,9 @@
             .then(function (file) { return file.size === f[1]; }, function () { return false; }) : false;
         })).then(function (ok) {
           if (ok.every(Boolean)) { s.files = done.files; return s; }
-          console.error('slicer install: a start file in the copy is not whole; installing again');
-          return fillStore(s, list).then(function () { return s; });
+          console.error('slicer install: a start file in the copy is not whole; installing again after the start');
+          later = function () { return fillStore(s, list, true); };
+          return null;
         });
       });
     }).catch(function (e) {
@@ -209,7 +218,9 @@
       return null;
     });
   }
-  function fillStore(s, list) {
+  // quiet: in the background, after the start (no screen to talk to; fewer downloads at once, beside the program's own reads)
+  function fillStore(s, list, quiet) {
+    var screen = quiet ? function () {} : screenNow;
     var sentPerRaw = P.installRaw ? (P.installSent || P.installRaw) / P.installRaw : 1, total = 0, got = 0, reused = 0;
     var files = {}, types = {}, iso = {}, isoKept = {}, want = {}, update = false;
     list.forEach(function (f) { total += f[1]; files[f[0]] = objectName(f); });
@@ -236,7 +247,7 @@
       };
       show();
       // A first visit (nothing kept from an earlier version): the screen says this wait is the only one.
-      if (!update && todo.length && window.SLICER_CREDIT && window.SLICER_CREDIT.first) window.SLICER_CREDIT.first(window.SLICER_FIRST_WORDS);
+      if (!quiet && !update && todo.length && window.SLICER_CREDIT && window.SLICER_CREDIT.first) window.SLICER_CREDIT.first(window.SLICER_FIRST_WORDS);
       var timer = setInterval(show, 250);
       function download(f, tries) {
         tries = tries || 0;
@@ -266,7 +277,7 @@
       var queue = todo.slice();
       function worker() { var f = queue.shift(); return f ? download(f).then(worker) : null; }
       var jobs = [];
-      for (var i = 0; i < 6; i++) jobs.push(worker());
+      for (var i = 0; i < (quiet ? 3 : 6); i++) jobs.push(worker());
       return Promise.all(jobs).then(function () {
         clearInterval(timer);
         s.files = files;
@@ -296,7 +307,8 @@
       });
     }).catch(function (e) { console.error('slicer install: old versions not removed: ' + e); });
   }
-  function screen(share, text) { if (window.SLICER_CREDIT) window.SLICER_CREDIT.show(share, text); }
+  function screenNow(share, text) { if (window.SLICER_CREDIT) window.SLICER_CREDIT.show(share, text); }
+  var screen = screenNow;
 
   // ── The program's files, from the copy ──
   Module.preRun.push(function () {
@@ -316,14 +328,34 @@
       .catch(function (e) { console.error('slicer files from browser storage: ' + e); })
       .then(function () { Module.removeRunDependency('b3d-files'); });
   });
-  // After the program has started (not in postRun: the program's main loop never returns).
+  // After the program has started (not in postRun: the program's main loop never returns), and once its main window is up
+  // (credit.js says so): the files put in place ahead, then a visit's background install (above). Started 3 s after the
+  // program's start before, they ran beside the program's own start: on a one-core laptop the 85 MB put in place
+  // ahead (6 to 11 s of work) ended just before the main window did, every visit. Without the loading screen (another
+  // page): 3 s after the program's start, as before.
   Module.preRun.push(function () {
     var monitor = Module.monitorRunDependencies, once = false;
     Module.monitorRunDependencies = function (left) {
       if (monitor) monitor.apply(this, arguments);
       if (left || once) return;
       once = true;
-      setTimeout(ahead, 3000);
+      var go = false;
+      var after = function () {
+        if (go) return;
+        go = true;
+        setTimeout(function () {
+          ahead().then(function () {
+            if (!later) return;
+            stats.installLater = 'running';
+            var t0 = performance.now();
+            return later().then(function () { stats.installLater = Math.round(performance.now() - t0); },
+              function (e) { stats.installLater = 'failed'; console.error('slicer install (background): ' + e); });
+          });
+        }, 1000);
+      };
+      if (window.SLICER_WINDOW_UP) after();
+      else if (window.SLICER_CREDIT) window.addEventListener('slicer-window-up', after);
+      else setTimeout(after, 2000);
     };
   });
 
@@ -352,7 +384,7 @@
           fill[u](bytesIn); have[u] = 1; got++; bytes += bytesIn.length;
         }).catch(function () { /* read when first needed instead */ }).then(next);
     }
-    Promise.all([next(), next(), next()]).then(function () {
+    return Promise.all([next(), next(), next()]).then(function () {
       stats.ahead = { files: got, bytes: bytes, ms: Math.round(performance.now() - t0) };
       console.log('slicer files put in place ahead: ' + got + ' (' + (bytes / 1e6).toFixed(1) + ' MB) in ' + stats.ahead.ms + ' ms');
     });

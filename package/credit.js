@@ -139,12 +139,27 @@
   };
 
   // The main window is up when a window element covers most of the page.
+  // While it starts, the words say which part of the start it is in (most of a slow start is the last one, the program
+  // reading its printers and settings and building its window), instead of one "Starting" for up to 15 s.
+  var STEPS = ['Starting ' + t.name + '…', 'Starting ' + t.name + ': loading the program…',
+    'Starting ' + t.name + ': reading its printers and settings…'];
   var timer = setInterval(function () {
     var w = document.querySelectorAll('#window-container .window');
+    var c = document.getElementById('canvas');
+    if (STEPS.indexOf(state.textContent) >= 0 || /^Starting /.test(state.textContent)) {
+      // the page shows the canvas once the program's runtime is up (index.html onRuntimeInitialized)
+      var step = w.length || (c && c.style.display === 'block') ? 2
+        : document.querySelector('script[src$="' + (cfg.program || 'index') + '.js"]') ? 1 : 0;
+      if (state.textContent !== STEPS[step] && STEPS.indexOf(state.textContent) <= step) state.textContent = STEPS[step];
+    }
     for (var i = 0; i < w.length; i++) {
       var r = w[i].getBoundingClientRect();
       if (r.width >= 0.8 * innerWidth && r.height >= 0.8 * innerHeight) {
         clearInterval(timer);
+        // install-and-lazy-load.js waits for this before its background work (the files put in place ahead, a first
+        // visit's install), so that work never competes with the program's own start
+        window.SLICER_WINDOW_UP = true;
+        window.dispatchEvent(new Event('slicer-window-up'));
         root.className = 'gone';
         setTimeout(function () { root.remove(); }, 400);
         return;
