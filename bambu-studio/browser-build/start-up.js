@@ -15,6 +15,14 @@ Module.preRun.push(function () {
   ['BBL.json', 'BBL'].forEach(function (n) {
     try { FS.symlink('/bambu/resources/profiles/' + n, '/home/web_user/.BambuStudio/system/' + n); } catch (e) { console.warn('bundle link', n, e); }
   });
+  // The same for the printer error texts: at every start Bambu copies resources/hms (every language, 380 files, 170 MB
+  // read) into ~/.BambuStudio/hms/local unless its marker says the bundled copy is unchanged (DevHMSQuery.cpp,
+  // sync_bundled_hms; a one-time copy on the desktop). In the tab the folder starts empty at every visit (and the
+  // marker's fingerprint has the files' times, new at every visit), so it copied all of it every time, on a thread of
+  // its own (a one-core laptop's warm start: 17 s with it, 13-15 s without). With hms/local a link to the resources, create_directories finds
+  // it there and the copy is skipped; load_from_local reads the same files through the link.
+  FS.mkdirTree('/home/web_user/.BambuStudio/hms');
+  try { FS.symlink('/bambu/resources/hms', '/home/web_user/.BambuStudio/hms/local'); } catch (e) { console.warn('hms link', e); }
 });
 // Program arguments from the page address: index.html?arg=--loglevel=5&arg=...
 Module.arguments = Module.arguments || new URLSearchParams(location.search).getAll('arg');
