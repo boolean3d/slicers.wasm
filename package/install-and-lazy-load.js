@@ -198,7 +198,7 @@
       if (!st) return null;
       s = st;
       return readJson(s.app, L.cache + '.json').then(function (done) {
-        if (!(done && done.complete && done.files)) { later = function () { return fillStore(s, list, true); }; return null; }
+        if (!(done && done.complete && done.files)) { later = function () { return fillStore(s, list, true); }; stats.installLater = 'waiting'; return null; }
         // Complete: the start files (the program itself) checked by size on every visit, a few handles; a short one
         // (an install by a loader before the whole-object rule) sends the install over again, which keeps the whole objects.
         return Promise.all((L.startFiles || []).map(function (f) {
@@ -209,6 +209,7 @@
           if (ok.every(Boolean)) { s.files = done.files; return s; }
           console.error('slicer install: a start file in the copy is not whole; installing again after the start');
           later = function () { return fillStore(s, list, true); };
+          stats.installLater = 'waiting';
           return null;
         });
       });
