@@ -128,7 +128,8 @@
       firstLine.textContent = FIRST;
     } else if (s === '' || /complete|preparing|running/i.test(s || '')) {
       fill.style.width = '100%';
-      state.textContent = 'Starting ' + t.name + '…';
+      // a later part of the start (the words below) is never put back to the first
+      if (!/^Starting /.test(state.textContent)) state.textContent = 'Starting ' + t.name + '…';
     }
     if (setStatus) return setStatus.apply(this, arguments);
   };
