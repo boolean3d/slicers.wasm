@@ -22578,7 +22578,7 @@ new file mode 100644
 index 0000000..0639b00
 --- /dev/null
 +++ b/src/wasm/evtloop.cpp
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,183 @@
 +/////////////////////////////////////////////////////////////////////////////
 +// Name:        wx/wasm/evtloop.cpp
 +// Purpose:     wxGUIEventLoop implementation
@@ -22629,25 +22629,31 @@ index 0000000..0639b00
 +
 +extern "C" {
 +
-+    // yoga-1203: set by the main loop for the pass that follows an animation frame. That pass always sends the idle
-+    // events: Bambu Studio draws its 3D view from its idle handler (GLCanvas3D::on_idle), so idle only on every third pass
-+    // drew at most one frame in three (~20-28 frames a second while orbiting or dragging a part, on any computer), where
-+    // the desktop sends idle events whenever its queue empties.
-+    static bool s_idleAfterFrame = false;
++    // yoga-1203: Bambu Studio draws its 3D view from its idle handler (GLCanvas3D::on_idle), and idle ran on every third
++    // pass only, so a drag drew on some animation frames and skipped others. The pass that follows an animation frame now
++    // sends the idle events whenever input came since the last idle (the frame then draws what that input changed), as the
++    // desktop sends them once its queue empties; with no input, every third pass as before, so a still screen costs no more.
++    // A 4-thread laptop dragging a part: 37.6 -> 41.2 frames a second (screen frames, mouse at 125 moves a second).
++    static bool s_frameEnded = false;
++    static bool s_inputSinceIdle = false;
 +
 +    void EMSCRIPTEN_KEEPALIVE ProcessEvents()
 +    {
 +        static int counter = 0;
 +
++        if (wxWasmInputPending())
++            s_inputSinceIdle = true;
 +        wxWasmDispatchInput();
 +
 +        if (wxTheApp)
 +        {
 +            wxTheApp->ProcessPendingEvents();
 +            wxTheApp->Paint();
-+            if (s_idleAfterFrame || counter++ % 3 == 0)
++            const bool idleNow = (s_frameEnded && s_inputSinceIdle) || counter++ % 3 == 0;
++            s_frameEnded = false;
++            if (idleNow)
 +            {
-+                s_idleAfterFrame = false;
++                s_inputSinceIdle = false;
 +                wxTheApp->ProcessIdle();
 +            }
 +        }
@@ -22748,7 +22754,7 @@ index 0000000..0639b00
 +            if (wxWasmLoopOffMainThread())
 +                emscripten_thread_sleep(8);
 +            else
-+                s_idleAfterFrame = wxWasmWaitFrame() != 0;
++                s_frameEnded = wxWasmWaitFrame() != 0;
 +        }
 +    }
 +
