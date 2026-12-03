@@ -22578,7 +22578,7 @@ new file mode 100644
 index 0000000..0639b00
 --- /dev/null
 +++ b/src/wasm/evtloop.cpp
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,177 @@
 +/////////////////////////////////////////////////////////////////////////////
 +// Name:        wx/wasm/evtloop.cpp
 +// Purpose:     wxGUIEventLoop implementation
@@ -22598,8 +22598,8 @@ index 0000000..0639b00
 +extern "C" int wxpage_screen_width();
 +extern "C" int wxpage_screen_height();
 +
-+EM_ASYNC_JS(void, wxWasmWaitFrame, (), {
-+    await wxWaitFrame();   // wx.js: a frame, or (experiment) input from the page
++EM_ASYNC_JS(int, wxWasmWaitFrame, (), {
++    return await wxWaitFrame();   // wx.js: 1 when an animation frame ended the wait, 0 when input from the page did
 +});
 +
 +EM_ASYNC_JS(void, wxWasmYieldToBrowser, (), {
@@ -22629,6 +22629,12 @@ index 0000000..0639b00
 +
 +extern "C" {
 +
++    // yoga-1203: set by the main loop for the pass that follows an animation frame. That pass always sends the idle
++    // events: Bambu Studio draws its 3D view from its idle handler (GLCanvas3D::on_idle), so idle only on every third pass
++    // drew at most one frame in three (~20-28 frames a second while orbiting or dragging a part, on any computer), where
++    // the desktop sends idle events whenever its queue empties.
++    static bool s_idleAfterFrame = false;
++
 +    void EMSCRIPTEN_KEEPALIVE ProcessEvents()
 +    {
 +        static int counter = 0;
@@ -22639,8 +22645,9 @@ index 0000000..0639b00
 +        {
 +            wxTheApp->ProcessPendingEvents();
 +            wxTheApp->Paint();
-+            if (counter++ % 3 == 0)
++            if (s_idleAfterFrame || counter++ % 3 == 0)
 +            {
++                s_idleAfterFrame = false;
 +                wxTheApp->ProcessIdle();
 +            }
 +        }
@@ -22741,7 +22748,7 @@ index 0000000..0639b00
 +            if (wxWasmLoopOffMainThread())
 +                emscripten_thread_sleep(8);
 +            else
-+                wxWasmWaitFrame();
++                s_idleAfterFrame = wxWasmWaitFrame() != 0;
 +        }
 +    }
 +
