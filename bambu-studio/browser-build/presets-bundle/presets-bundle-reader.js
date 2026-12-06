@@ -57,7 +57,8 @@
     ioctl: ___syscall_ioctl, fadvise: ___syscall_fadvise64, getcwd: ___syscall_getcwd, chdir: ___syscall_chdir,
     readlinkat: typeof ___syscall_readlinkat === 'function' ? ___syscall_readlinkat : null, unlinkat: typeof ___syscall_unlinkat === 'function' ? ___syscall_unlinkat : null,
     renameat: typeof ___syscall_renameat === 'function' ? ___syscall_renameat : null, mkdirat: typeof ___syscall_mkdirat === 'function' ? ___syscall_mkdirat : null,
-    symlinkat: typeof ___syscall_symlinkat === 'function' ? ___syscall_symlinkat : null, rmdir: typeof ___syscall_rmdir === 'function' ? ___syscall_rmdir : null };
+    symlinkat: typeof ___syscall_symlinkat === 'function' ? ___syscall_symlinkat : null, rmdir: typeof ___syscall_rmdir === 'function' ? ___syscall_rmdir : null,
+    dup: typeof ___syscall_dup === 'function' ? ___syscall_dup : null, dup3: typeof ___syscall_dup3 === 'function' ? ___syscall_dup3 : null };
   var nextFd = 1 << 20, open = {}, loaded = {}, served = 0;
   var norm = function (p) { return (typeof PATH !== 'undefined' && PATH.normalize) ? PATH.normalize(p) : p; };
   // the bundle entry a path names: { b, rel } or null
@@ -149,15 +150,76 @@
   var entry = function (p) { var h = lookup(p); if (!h) return null; var b = load(h.b, h.i); if (!b) return null; var e = b.index[h.rel]; return e ? { off: b.base + e[0], len: e[1], mtime: e[2], ino: e[3] } : null; };
   var statOf = function (e) { var t = new Date(e.mtime * 1000); return { dev: 1, mode: 33188, nlink: 1, uid: 0, gid: 0, rdev: 0, size: e.len, blocks: Math.ceil(e.len / 512), atime: t, mtime: t, ctime: t, ino: e.ino }; };
   var O_WRITE = 1 | 2 | 64 | 512 | 1024 | 65536;   // WRONLY, RDWR, CREAT, TRUNC, APPEND, DIRECTORY: the page's job
+  // Read-ahead (slicer-speed-1206): any other file a thread opens for reading only is read WHOLE into the heap at its first
+  // read or seek (one fstat, one read, through the page), then read and seeked here; its close frees the copy. A file read in
+  // small pieces cost a round trip to the page per piece: his 3MF opening took 2,300 calls, the print file a send packs 27,500
+  // reads of a 20 MB G-code, an icon (open, seek to the end, tell, seek back, read, close) six. Regular files up to 64 MB;
+  // devices, directories and bigger files stay the page's, as does everything about a file but its bytes and position.
+  // The state is per fd in the shared heap (a file opened on one thread is often read on another: the 3MF importer's threads
+  // share one archive): RA_FDS entries of [state 0 none / 1 opened / 2 held, address, size, position]; slot 62 has the table.
+  var RA_MAX = 64 << 20, RA_FDS = 4096, raStats = { files: 0, bytes: 0, reads: 0 };
+  var raTab = function () {
+    var sb = slots(); if (!sb) return 0;
+    H(); var at = (sb >>> 2) + 62, t = Atomics.load(HEAP32, at);
+    if (t) return t >>> 0;
+    var mine = _malloc(RA_FDS * 16); if (!mine) return 0;
+    H(); HEAPU8.fill(0, mine, mine + RA_FDS * 16); t = Atomics.compareExchange(HEAP32, at, 0, mine);
+    if (t) { _free(mine); return t >>> 0; }
+    return mine >>> 0;
+  };
+  var raAt = function (fd) { if (!(fd >= 0 && fd < RA_FDS) || !pt()) return -1; var t = raTab(); return t ? (t >>> 2) + fd * 4 : -1; };
+  // the fd's entry index in HEAP32 when its bytes are held (loading them at the first need), else -1 (the page's)
+  var raHeld = function (fd) {
+    var e = raAt(fd); if (e < 0) return -1;
+    H(); var st = HEAP32[e]; if (st === 2) return e; if (st !== 1) return -1;
+    HEAP32[e] = 0;   // tried once: from here on the page's, unless held below
+    var sb = _malloc(128);
+    if (orig.fstat(fd, sb) !== 0) { _free(sb); return -1; }
+    H(); var mode = HEAPU32[(sb + 4) >>> 2], size = Number(HEAP64[(sb + 24) >>> 3]); _free(sb);
+    if ((mode & 0xF000) !== 0x8000 || !(size > 0) || size > RA_MAX) return -1;   // not a regular file, empty, or big
+    var buf = _malloc(size), tmp = _malloc(16), got = 0;
+    if (!buf) { _free(tmp); return -1; }
+    while (got < size) {
+      H(); HEAPU32[tmp >>> 2] = buf + got; HEAPU32[(tmp + 4) >>> 2] = size - got;
+      if (orig.read(fd, tmp, 1, tmp + 8) !== 0) { got = -1; break; }
+      H(); var n = HEAPU32[(tmp + 8) >>> 2]; if (!n) break;
+      got += n;
+    }
+    if (got < 0) { orig.seek(fd, 0n, 0, tmp); _free(tmp); _free(buf); return -1; }   // a read error: back to the start, the page's
+    _free(tmp);
+    H(); HEAP32[e + 1] = buf; HEAP32[e + 2] = got; HEAP32[e + 3] = 0; HEAP32[e] = 2;
+    raStats.files++; raStats.bytes += got;
+    return e;
+  };
+  // A second fd for the same open file (dup, fcntl F_DUPFD) shares its position with the page's: the file goes back to the page,
+  // at the position the program is at.
+  var raGive = function (fd) {
+    var e = raAt(fd); if (e < 0) return;
+    H(); var st = HEAP32[e]; HEAP32[e] = 0; if (st !== 2) return;
+    var t = _malloc(16); orig.seek(fd, BigInt(HEAPU32[e + 3]), 0, t); _free(t); H(); _free(HEAPU32[e + 1]);
+  };
+  var raDrop = function (fd) { var e = raAt(fd); if (e < 0) return; H(); var st = HEAP32[e]; HEAP32[e] = 0; if (st === 2) _free(HEAPU32[e + 1]); };
   ___syscall_openat = function (dirfd, path, flags, varargs) {
     if (pt() && !(flags & O_WRITE)) {
       var p = UTF8ToString(path >>> 0);
       if (dirfd === -100 || p[0] === '/') { var e = entry(p); if (e) { var fd = nextFd++; open[fd] = { e: e, pos: 0 }; served++; return fd; } }
     }
-    return orig.openat.apply(this, arguments);
+    var r = orig.openat.apply(this, arguments);
+    if (r >= 0) { var e = raAt(r); if (e >= 0) { H(); var old = HEAP32[e]; if (old === 2) _free(HEAPU32[e + 1]); HEAP32[e] = (flags & (O_WRITE | 2097152)) ? 0 : 1; } }   // not O_PATH
+    return r;
   };
   _fd_read = function (fd, iov, iovcnt, pnum) {
-    var o = open[fd]; if (!o) return orig.read.apply(this, arguments);
+    var o = open[fd];
+    if (!o) {
+      var e = raHeld(fd); if (e < 0) return orig.read.apply(this, arguments);
+      iov >>>= 0; pnum >>>= 0; H(); var t = 0, abuf = HEAPU32[e + 1], asize = HEAPU32[e + 2], apos = HEAPU32[e + 3];
+      for (var j = 0; j < iovcnt; j++) {
+        var bp = HEAPU32[(iov + j * 8) >>> 2], bl = HEAPU32[(iov + j * 8 + 4) >>> 2], k = Math.min(bl, asize - apos);
+        if (k > 0) { HEAPU8.copyWithin(bp, abuf + apos, abuf + apos + k); apos += k; t += k; }
+        if (k < bl) break;
+      }
+      HEAPU32[e + 3] = apos; raStats.reads++; HEAPU32[pnum >>> 2] = t; return 0;
+    }
     iov >>>= 0; pnum >>>= 0; H(); var total = 0;
     for (var i = 0; i < iovcnt; i++) {
       var ptr = HEAPU32[(iov + i * 8) >>> 2], len = HEAPU32[(iov + i * 8 + 4) >>> 2], n = Math.min(len, o.e.len - o.pos);
@@ -167,13 +229,16 @@
     HEAPU32[pnum >>> 2] = total; return 0;
   };
   _fd_seek = function (fd, offset, whence, newOffset) {
-    var o = open[fd]; if (!o) return orig.seek.apply(this, arguments);
+    var o = open[fd], e = -1;
+    if (!o) { e = raHeld(fd); if (e < 0) return orig.seek.apply(this, arguments); H(); o = { e: { len: HEAPU32[e + 2] }, pos: HEAPU32[e + 3] }; }
     var off = Number(offset), pos = whence === 0 ? off : whence === 1 ? o.pos + off : whence === 2 ? o.e.len + off : -1;
     if (!(pos >= 0)) return 28;   // EINVAL
-    o.pos = pos; H(); HEAP64[(newOffset >>> 0) >>> 3] = BigInt(pos); return 0;
+    if (e >= 0 && pos > 0xFFFFFFFF) return 28;
+    o.pos = pos; H(); if (e >= 0) HEAPU32[e + 3] = pos; HEAP64[(newOffset >>> 0) >>> 3] = BigInt(pos); return 0;
   };
   _fd_close = function (fd) {
     if (open[fd]) { delete open[fd]; return 0; }
+    raDrop(fd);
     return orig.close.apply(this, arguments);
   };
   ___syscall_fstat64 = function (fd, buf) { var o = open[fd]; if (!o) return orig.fstat.apply(this, arguments); H(); return SYSCALLS.writeStat(buf >>> 0, statOf(o.e)); };
@@ -190,7 +255,12 @@
     if (!open[fd]) return orig.fdstat.apply(this, arguments);
     pbuf >>>= 0; H(); HEAP8[pbuf] = 4; HEAP16[(pbuf + 2) >>> 1] = 0; HEAP64[(pbuf + 8) >>> 3] = 0n; HEAP64[(pbuf + 16) >>> 3] = 0n; return 0;
   };
-  ___syscall_fcntl64 = function (fd, cmd, varargs) { if (!open[fd]) return orig.fcntl.apply(this, arguments); return (cmd >= 1 && cmd <= 7) ? 0 : -28; };
+  ___syscall_fcntl64 = function (fd, cmd, varargs) {
+    if (!open[fd]) { if (cmd === 0 || cmd === 1030) raGive(fd); return orig.fcntl.apply(this, arguments); }   // F_DUPFD(_CLOEXEC)
+    return (cmd >= 1 && cmd <= 7) ? 0 : -28;
+  };
+  if (orig.dup) ___syscall_dup = function (fd) { raGive(fd); return orig.dup.apply(this, arguments); };
+  if (orig.dup3) ___syscall_dup3 = function (fd, suggestFD, flags) { raGive(fd); return orig.dup3.apply(this, arguments); };
   ___syscall_ioctl = function (fd, op, varargs) { if (!open[fd]) return orig.ioctl.apply(this, arguments); return -59; };   // ENOTTY
   ___syscall_fadvise64 = function (fd, offset, len, advice) { if (!open[fd]) return orig.fadvise.apply(this, arguments); return 0; };
   // the working directory, asked for 10,000 times at Orca's start (boost::filesystem making relative paths absolute): one
@@ -216,4 +286,5 @@
   if (orig.symlinkat) ___syscall_symlinkat = function (target, newdirfd, linkpath) { if (underSys(linkpath)) bump(); return orig.symlinkat.apply(this, arguments); };
   if (orig.rmdir) ___syscall_rmdir = function (path) { if (underSys(path)) bump(); return orig.rmdir.apply(this, arguments); };
   globalThis.wxfsBundleServed = function () { return served; };
+  globalThis.wxfsReadAhead = function () { return raStats; };
 })();

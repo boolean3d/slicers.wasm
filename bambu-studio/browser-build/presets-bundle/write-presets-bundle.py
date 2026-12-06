@@ -16,8 +16,13 @@ if want == ['ALL']:
     want = sorted(n[:-5] for n in os.listdir(os.path.join(res, 'profiles')) if n.endswith('.json') and os.path.isdir(os.path.join(res, 'profiles', n[:-5])))
     name = 'ALL'
 else: name = '-'.join(want)
-for old in os.listdir(out):   # one bundle file per build: an older vendor set would be preloaded for nothing
-    if old != 'profiles-' + name + '.bin': os.remove(os.path.join(out, old)); print('removed old', old)
+# Read-only resource folders the program reads file by file over and over (slicer-speed-1206: Bambu's printers/ JSON, 124 KB,
+# 5,300 file calls while a 3MF for an H2S opens: DevPrinterConfigUtil opens and parses resources/printers/O1S.json again for
+# every value it is asked, 1,064 times): one more bundle, served the same way. RES_BUNDLE_DIRS, Bambu default printers.
+res_dirs = [d for d in os.environ.get('RES_BUNDLE_DIRS', 'printers' if app == 'bambu' else '').split() if os.path.isdir(os.path.join(res, d))]
+res_name = 'resources-' + '-'.join(res_dirs) + '.bin' if res_dirs else None
+for old in os.listdir(out):   # one bundle file of each kind per build: an older set would be preloaded for nothing
+    if old not in ('profiles-' + name + '.bin', res_name): os.remove(os.path.join(out, old)); print('removed old', old)
 files = []
 for v in want:
     vdir = os.path.join(res, 'profiles', v); vjson = os.path.join(res, 'profiles', v + '.json')
@@ -35,6 +40,20 @@ with open(bin_, 'wb') as w: w.write(json.dumps(index, separators=(',', ':')).enc
 data = open(bin_, 'rb').read(); nl = data.index(b'\n'); idx = json.loads(data[:nl]); base = nl + 1
 for rel, f in files: o, l, _ = idx[rel]; assert data[base + o:base + o + l] == open(f, 'rb').read(), rel
 print('bundle', os.path.relpath(bin_, root), len(want), 'vendors', len(files), 'files', round(off / 1048576, 1), 'MB, checked')
+def write_bundle(path, files):   # index line {rel: [offset, length, mtime]}, then the bytes; read back and checked
+    index = {}; chunks = []; off = 0
+    for rel, f in files:
+        b = open(f, 'rb').read(); index[rel] = [off, len(b), int(os.stat(f).st_mtime)]; chunks.append(b); off += len(b)
+    with open(path, 'wb') as w: w.write(json.dumps(index, separators=(',', ':')).encode()); w.write(b'\n'); [w.write(c) for c in chunks]
+    data = open(path, 'rb').read(); nl = data.index(b'\n'); idx = json.loads(data[:nl]); base = nl + 1
+    for rel, f in files: o, l, _ = idx[rel]; assert data[base + o:base + o + l] == open(f, 'rb').read(), rel
+    print('bundle', os.path.relpath(path, root), len(files), 'files', round(off / 1048576, 2), 'MB, checked')
+res_files = []
+for d in res_dirs:
+    for dd, _, names in sorted(os.walk(os.path.join(res, d))):
+        for n in sorted(names):
+            f = os.path.join(dd, n); res_files.append((d + '/' + os.path.relpath(f, os.path.join(res, d)).replace(os.sep, '/'), f))
+if res_name: write_bundle(os.path.join(out, res_name), res_files)
 P = '/' + app + '/resources/profiles/'; S = apps[app] + '/system/'
 roots = {}; sysr = {}
 for v in want:
@@ -43,6 +62,7 @@ for v in want:
     # Orca: presets-bundle-reader.js makes the links for the enabled vendors before main runs): served after a readlink check (presets-bundle-reader.js)
     sysr.update({S + v + '/': {'at': S + v, 'to': P + v, 'rel': v + '/'}, S + v + '.json': {'at': S + v + '.json', 'to': P + v + '.json', 'rel': v + '.json'}})
 bundles = [{'file': '/' + app + '/resources/b3d-bundle/profiles-' + name + '.bin', 'roots': roots, 'sys': sysr}]
+if res_name: bundles.append({'file': '/' + app + '/resources/b3d-bundle/' + res_name, 'roots': {'/' + app + '/resources/' + d + '/': d + '/' for d in res_dirs}})
 links = None if app == 'bambu' else {'data': apps[app], 'res': '/' + app + '/resources/profiles', 'conf': 'OrcaSlicer.conf', 'always': ['OrcaFilamentLibrary', 'Custom']}
 js = open(os.path.join(here, 'presets-bundle-reader.js')).read().replace('WXFS_BUNDLES_PLACEHOLDER', json.dumps(bundles)).replace('WXFS_LINKS_PLACEHOLDER', json.dumps(links))
 jp = os.path.join(root, 'browser-port/shared/js/presets-bundle-reader.js')
