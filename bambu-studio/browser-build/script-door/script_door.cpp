@@ -198,7 +198,11 @@ json settings(const json &args)
     if (args.contains("get"))
         for (auto &k : args["get"]) {
             const std::string key = k.get<std::string>();
-            now[key] = tab->get_config()->has(key) ? json(tab->get_config()->opt_serialize(key)) : json(nullptr);
+            // a setting the tab does not hold may be the project's own (wipe_tower_x / _y: where the prime tower stands
+            // on each plate, written when the tower is dragged), read where the program keeps it
+            const DynamicPrintConfig &project = wxGetApp().preset_bundle->project_config;
+            now[key] = tab->get_config()->has(key) ? json(tab->get_config()->opt_serialize(key))
+                     : project.has(key)            ? json(project.opt_serialize(key)) : json(nullptr);
         }
     return json{{"changed", done}, {"values", now}};
 }
