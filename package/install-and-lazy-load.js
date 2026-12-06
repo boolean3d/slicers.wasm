@@ -130,59 +130,173 @@
   // a later visit then found no program script and stopped. Files in OPFS are ordinary files.) slicer-cache-service-worker.js reads the
   // same folder. A new version downloads only the objects it does not have yet; the objects no version uses are
   // removed after the install.
-  var PREFIX = 'b3d-slicer-files-' + (P.app || '') + '-';
-  function objectName(f) { return f[2] || ('u' + djb(f[0])); }   // files.js has no hash: named by its address
-  function djb(s) { var a = 5381, b = 52711; for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; } return (a >>> 0).toString(16) + (b >>> 0).toString(16); }
-  function store() {
-    if (!navigator.storage || !navigator.storage.getDirectory || !L.cache || !L.startFiles) return Promise.resolve(null);
-    return navigator.storage.getDirectory()
-      .then(function (root) { return root.getDirectoryHandle('b3d-slicer', { create: true }); })
-      .then(function (d) { return d.getDirectoryHandle(P.app || 'app', { create: true }); })
-      .then(function (appDir) {
-        return appDir.getDirectoryHandle('objects', { create: true }).then(function (objects) { return { app: appDir, objects: objects }; });
-      });
-  }
-  function readJson(dir, name) {
-    return dir.getFileHandle(name).then(function (h) { return h.getFile(); }).then(function (f) { return f.text(); })
-      .then(function (t) { return JSON.parse(t); }, function () { return null; });
-  }
-  function writeFile(dir, name, body) {
-    var handle;
-    return dir.getFileHandle(name, { create: true }).then(function (h) { handle = h; return h.createWritable(); }).then(function (w) {
-      if (body && typeof body.pipeTo === 'function') return body.pipeTo(w);   // closes w when the stream ends
-      return w.write(body).then(function () { return w.close(); });
-    }).then(function () { return handle; });
-  }
-  function names(dir) {
-    var out = {}, it = dir.entries();
-    function step() { return it.next().then(function (r) { if (r.done) return out; if (r.value[1].kind === 'file') out[r.value[0]] = 1; return step(); }); }
-    return step();
-  }
-  // name -> size of every object. getFileHandle(create) makes the file empty before a byte arrives, so a visit that
-  // stopped mid-download (a reload, a closed tab) leaves an empty or short object under its name: an object counts
-  // as had only when its size is the listed size.
-  function sizes(dir) {
-    var out = {}, jobs = [], it = dir.entries();
-    function step() {
-      return it.next().then(function (r) {
-        if (r.done) return Promise.all(jobs).then(function () { return out; });
-        var n = r.value[0], h = r.value[1];
-        if (h.kind === 'file') jobs.push(h.getFile().then(function (f) { out[n] = f.size; }, function () {}));
-        return step();
+  // The install's own code: the copy's helpers, the download into it (fillStore) and the clean-up of older versions (dropOld).
+  // Self-contained (it reads only `job`): the page uses its helpers to read the copy's record at the start, and the background
+  // install runs it in a worker of its own (installInWorker below), so 162 MB of downloads streamed into storage never take
+  // the page's thread, which answers the program's every file call and puts its frames on screen (on a 4-core laptop the
+  // page's thread was 66% busy for the minute the install ran, and turning the plate view fell to 10 frames a second).
+  function installKit(job) {
+    var PREFIX = 'b3d-slicer-files-' + (job.app || '') + '-';
+    function objectName(f) { return f[2] || ('u' + djb(f[0])); }   // files.js has no hash: named by its address
+    function djb(s) { var a = 5381, b = 52711; for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; } return (a >>> 0).toString(16) + (b >>> 0).toString(16); }
+    function store() {
+      if (!navigator.storage || !navigator.storage.getDirectory || !job.cache || !job.startFiles) return Promise.resolve(null);
+      return navigator.storage.getDirectory()
+        .then(function (root) { return root.getDirectoryHandle('b3d-slicer', { create: true }); })
+        .then(function (d) { return d.getDirectoryHandle(job.app || 'app', { create: true }); })
+        .then(function (appDir) {
+          return appDir.getDirectoryHandle('objects', { create: true }).then(function (objects) { return { app: appDir, objects: objects }; });
+        });
+    }
+    function readJson(dir, name) {
+      return dir.getFileHandle(name).then(function (h) { return h.getFile(); }).then(function (f) { return f.text(); })
+        .then(function (t) { return JSON.parse(t); }, function () { return null; });
+    }
+    function writeFile(dir, name, body) {
+      var handle;
+      return dir.getFileHandle(name, { create: true }).then(function (h) { handle = h; return h.createWritable(); }).then(function (w) {
+        if (body && typeof body.pipeTo === 'function') return body.pipeTo(w);   // closes w when the stream ends
+        return w.write(body).then(function () { return w.close(); });
+      }).then(function () { return handle; });
+    }
+    function names(dir) {
+      var out = {}, it = dir.entries();
+      function step() { return it.next().then(function (r) { if (r.done) return out; if (r.value[1].kind === 'file') out[r.value[0]] = 1; return step(); }); }
+      return step();
+    }
+    // name -> size of every object. getFileHandle(create) makes the file empty before a byte arrives, so a visit that
+    // stopped mid-download (a reload, a closed tab) leaves an empty or short object under its name: an object counts
+    // as had only when its size is the listed size.
+    function sizes(dir) {
+      var out = {}, jobs = [], it = dir.entries();
+      function step() {
+        return it.next().then(function (r) {
+          if (r.done) return Promise.all(jobs).then(function () { return out; });
+          var n = r.value[0], h = r.value[1];
+          if (h.kind === 'file') jobs.push(h.getFile().then(function (f) { out[n] = f.size; }, function () {}));
+          return step();
+        });
+      }
+      return step();
+    }
+    // An object appears under its name only whole: written as <name>.part, its size checked, then renamed (move); a
+    // browser without move copies it over. A .part left by a stopped visit is removed with the other unused objects.
+    function putObject(dir, name, body, size, counted) {
+      return writeFile(dir, name + '.part', body).then(function (h) {
+        if (size && counted() !== size) throw new Error(name + ': ' + counted() + ' bytes, listed ' + size);
+        return dir.removeEntry(name).catch(function () {}).then(function () {
+          if (typeof h.move === 'function') return h.move(name);
+          return h.getFile().then(function (f) { return writeFile(dir, name, f); })
+            .then(function () { return dir.removeEntry(name + '.part'); });
+        });
       });
     }
-    return step();
-  }
-  // An object appears under its name only whole: written as <name>.part, its size checked, then renamed (move); a
-  // browser without move copies it over. A .part left by a stopped visit is removed with the other unused objects.
-  function putObject(dir, name, body, size, counted) {
-    return writeFile(dir, name + '.part', body).then(function (h) {
-      if (size && counted() !== size) throw new Error(name + ': ' + counted() + ' bytes, listed ' + size);
-      return dir.removeEntry(name).catch(function () {}).then(function () {
-        if (typeof h.move === 'function') return h.move(name);
-        return h.getFile().then(function (f) { return writeFile(dir, name, f); })
-          .then(function () { return dir.removeEntry(name + '.part'); });
+    // In the background, after the start (no screen to talk to; fewer downloads at once, beside the program's own reads).
+    function fillStore(s, list) {
+      var total = 0, got = 0, reused = 0;
+      var files = {}, types = {}, iso = {}, isoKept = {}, want = {}, update = false;
+      list.forEach(function (f) { total += f[1]; files[f[0]] = objectName(f); });
+      return names(s.app).then(function (versions) {
+        var others = Object.keys(versions).filter(function (n) { return n.indexOf(PREFIX) === 0 && n !== job.cache + '.json'; });
+        update = others.length > 0;
+        return Promise.all(others.map(function (n) {   // the content types of the objects kept from earlier versions
+          return readJson(s.app, n).then(function (j) {
+            if (j && j.types) Object.keys(j.types).forEach(function (k) { types[k] = j.types[k]; });
+            if (j && j.headers) Object.keys(j.headers).forEach(function (k) { isoKept[k] = j.headers[k]; });
+          });
+        }));
+      }).then(function () { return sizes(s.objects); }).then(function (have) {
+        var todo = list.filter(function (f) {
+          var n = files[f[0]];
+          if (have[n] === f[1] || want[n]) { got += f[1]; if (!want[n]) reused += f[1]; return false; }
+          want[n] = 1; return true;
+        });
+        function download(f, tries) {
+          tries = tries || 0;
+          var counted = 0;
+          return fetch(f[3] || f[0], { headers: { 'x-b3d-install': '1' } }).then(function (r) {
+            if (!r.ok) throw new Error(f[0] + ' ' + r.status);
+            if (r.headers.get('content-type')) types[files[f[0]]] = r.headers.get('content-type');
+            // the host's isolation headers: a page of the web view answered from the copy needs them (the slicer page is
+            // cross-origin isolated, by COOP+COEP or, in Chromium 137+ on /bambu/, by Document-Isolation-Policy: a frame
+            // without the page's kind of isolation is another agent cluster, the page cannot reach into it, and Home's
+            // buttons never reached the program)
+            r.headers.forEach(function (v, k) { if (/^(cross-origin-|document-isolation-policy$)/.test(k)) iso[k] = v; });
+            // counted as it arrives, for the install screen
+            var count = new TransformStream({ transform: function (chunk, ctl) { counted += chunk.length; got += chunk.length; ctl.enqueue(chunk); } });
+            return putObject(s.objects, files[f[0]], r.body.pipeThrough(count), f[1], function () { return counted; });
+          }).catch(function (e) {
+            console.error('slicer install: ' + f[0] + ': ' + e);
+            got -= counted;
+            if (e && e.name === 'QuotaExceededError') throw e;
+            if (tries >= 4) {   // no network: keep trying
+              return new Promise(function (res) { setTimeout(res, 5000); }).then(function () { return download(f, 0); });
+            }
+            return new Promise(function (res) { setTimeout(res, 1000 * (tries + 1)); }).then(function () { return download(f, tries + 1); });
+          });
+        }
+        var queue = todo.slice();
+        function worker() { var f = queue.shift(); return f ? download(f).then(worker) : null; }
+        var jobs = [];
+        for (var i = 0; i < 3; i++) jobs.push(worker());
+        return Promise.all(jobs).then(function () {
+          s.files = files;
+          // Complete: written last, so a visit that stopped half way carries on where it was on the next one.
+          // The headers this install's downloads came with, never mixed with an older record's (the host may have moved
+          // from COOP+COEP to Document-Isolation-Policy since); an install that downloaded nothing keeps the older ones.
+          if (!Object.keys(iso).length) iso = isoKept;
+          return writeFile(s.app, job.cache + '.json', JSON.stringify({ complete: true, version: job.version, files: files, types: types, headers: iso }));
+        }).then(function () { return dropOld(s); })
+          .then(function () { return 'slicer installed: ' + Math.round(total / 1e6) + ' MB, ' + Math.round(reused / 1e6) + ' MB kept from the last version'; });
       });
+    }
+    // Earlier versions (their records, and the objects only they used); also the Cache Storage copies of the loader
+    // before this one.
+    function dropOld(s) {
+      var keep = {};
+      Object.keys(s.files).forEach(function (u) { keep[s.files[u]] = 1; });
+      return names(s.app).then(function (versions) {
+        return Promise.all(Object.keys(versions).filter(function (n) { return n.indexOf(PREFIX) === 0 && n !== job.cache + '.json'; })
+          .map(function (n) { return s.app.removeEntry(n); }));
+      }).then(function () { return names(s.objects); }).then(function (have) {
+        return Promise.all(Object.keys(have).filter(function (n) { return !keep[n]; }).map(function (n) { return s.objects.removeEntry(n).catch(function () {}); }));
+      }).then(function () {
+        if (typeof caches === 'undefined') return;
+        return caches.keys().then(function (ns) {
+          return Promise.all(ns.filter(function (n) { return n.indexOf(PREFIX) === 0; }).map(function (n) { return caches.delete(n); }));
+        });
+      }).catch(function (e) { console.error('slicer install: old versions not removed: ' + e); });
+    }
+    return { store: store, readJson: readJson, writeFile: writeFile, names: names,
+      run: function () { return store().then(function (s) { return s ? fillStore(s, job.list) : 'slicer install: no browser storage'; }); } };
+  }
+  var kit = installKit({ app: P.app, cache: L.cache, version: P.version, startFiles: L.startFiles });
+  var store = kit.store, readJson = kit.readJson;
+  // The background install in a dedicated worker (the kit's own source as a blob: script); on the page, as before, when a
+  // worker cannot start or fails before it ends (a blob: script refused, no storage in workers).
+  function installInWorker(list) {
+    var job = { app: P.app, cache: L.cache, version: P.version, startFiles: L.startFiles, list: list };
+    var onPage = function () { return installKit(job).run(); };
+    var w;
+    try {
+      w = new Worker(URL.createObjectURL(new Blob(['var installKit = ' + installKit.toString() + ';\n'
+        + 'onmessage = function (e) { installKit(e.data).run().then(function (said) { postMessage({ ok: true, said: said }); },'
+        + ' function (err) { postMessage({ ok: false, error: String(err && err.message || err), name: err && err.name }); }); };'],
+        { type: 'text/javascript' })));
+    } catch (e) { console.log('slicer install: no worker (' + e + '), installing on the page'); return onPage(); }
+    return new Promise(function (res, rej) {
+      w.onmessage = function (e) {
+        w.terminate();
+        if (e.data.ok) return res(e.data.said);
+        var err = new Error(e.data.error); err.name = e.data.name; rej(err);
+      };
+      w.onerror = function (e) {
+        if (e.preventDefault) e.preventDefault();
+        w.terminate();
+        console.log('slicer install: its worker failed (' + (e.message || e) + '), installing on the page');
+        onPage().then(res, rej);
+      };
+      w.postMessage(job);
     });
   }
   // A visit without a whole copy (the first visit, a new version, a copy that is not whole) does not wait for it: the
@@ -198,7 +312,7 @@
       if (!st) return null;
       s = st;
       return readJson(s.app, L.cache + '.json').then(function (done) {
-        if (!(done && done.complete && done.files)) { later = function () { return fillStore(s, list, true); }; stats.installLater = 'waiting'; return null; }
+        if (!(done && done.complete && done.files)) { later = function () { return installInWorker(list); }; stats.installLater = 'waiting'; return null; }
         // Complete: the start files (the program itself) checked by size on every visit, a few handles; a short one
         // (an install by a loader before the whole-object rule) sends the install over again, which keeps the whole objects.
         return Promise.all((L.startFiles || []).map(function (f) {
@@ -208,7 +322,7 @@
         })).then(function (ok) {
           if (ok.every(Boolean)) { s.files = done.files; return s; }
           console.error('slicer install: a start file in the copy is not whole; installing again after the start');
-          later = function () { return fillStore(s, list, true); };
+          later = function () { return installInWorker(list); };
           stats.installLater = 'waiting';
           return null;
         });
@@ -218,95 +332,6 @@
       screen(null, NAME + ' could not be saved in this browser (' + (e && e.name || e) + '): it starts from the network.');
       return null;
     });
-  }
-  // quiet: in the background, after the start (no screen to talk to; fewer downloads at once, beside the program's own reads)
-  function fillStore(s, list, quiet) {
-    var screen = quiet ? function () {} : screenNow;
-    var sentPerRaw = P.installRaw ? (P.installSent || P.installRaw) / P.installRaw : 1, total = 0, got = 0, reused = 0;
-    var files = {}, types = {}, iso = {}, isoKept = {}, want = {}, update = false;
-    list.forEach(function (f) { total += f[1]; files[f[0]] = objectName(f); });
-    return names(s.app).then(function (versions) {
-      var others = Object.keys(versions).filter(function (n) { return n.indexOf(PREFIX) === 0 && n !== L.cache + '.json'; });
-      update = others.length > 0;
-      return Promise.all(others.map(function (n) {   // the content types of the objects kept from earlier versions
-        return readJson(s.app, n).then(function (j) {
-          if (j && j.types) Object.keys(j.types).forEach(function (k) { types[k] = j.types[k]; });
-          if (j && j.headers) Object.keys(j.headers).forEach(function (k) { isoKept[k] = j.headers[k]; });
-        });
-      }));
-    }).then(function () { return sizes(s.objects); }).then(function (have) {
-      var todo = list.filter(function (f) {
-        var n = files[f[0]];
-        if (have[n] === f[1] || want[n]) { got += f[1]; if (!want[n]) reused += f[1]; return false; }
-        want[n] = 1; return true;
-      });
-      var word = update ? 'Updating ' : 'Downloading ';
-      var show = function () {
-        var left = total - reused;
-        screen((got - reused) / Math.max(left, 1), word + NAME + ', ' + Math.round((got - reused) * sentPerRaw / 1e6) + ' of '
-          + Math.round(left * sentPerRaw / 1e6) + ' MB');
-      };
-      show();
-      // A first visit (nothing kept from an earlier version): the screen says this wait is the only one.
-      if (!quiet && !update && todo.length && window.SLICER_CREDIT && window.SLICER_CREDIT.first) window.SLICER_CREDIT.first(window.SLICER_FIRST_WORDS);
-      var timer = setInterval(show, 250);
-      function download(f, tries) {
-        tries = tries || 0;
-        var counted = 0;
-        return fetch(f[3] || f[0], { headers: { 'x-b3d-install': '1' } }).then(function (r) {
-          if (!r.ok) throw new Error(f[0] + ' ' + r.status);
-          if (r.headers.get('content-type')) types[files[f[0]]] = r.headers.get('content-type');
-          // the host's isolation headers: a page of the web view answered from the copy needs them (the slicer page is
-          // cross-origin isolated, by COOP+COEP or, in Chromium 137+ on /bambu/, by Document-Isolation-Policy: a frame
-          // without the page's kind of isolation is another agent cluster, the page cannot reach into it, and Home's
-          // buttons never reached the program)
-          r.headers.forEach(function (v, k) { if (/^(cross-origin-|document-isolation-policy$)/.test(k)) iso[k] = v; });
-          // counted as it arrives, for the install screen
-          var count = new TransformStream({ transform: function (chunk, ctl) { counted += chunk.length; got += chunk.length; ctl.enqueue(chunk); } });
-          return putObject(s.objects, files[f[0]], r.body.pipeThrough(count), f[1], function () { return counted; });
-        }).catch(function (e) {
-          console.error('slicer install: ' + f[0] + ': ' + e);
-          got -= counted;
-          if (e && e.name === 'QuotaExceededError') throw e;
-          if (tries >= 4) {   // no network: keep trying, the screen says so
-            screen(null, 'Waiting for the network to finish downloading ' + NAME + '…');
-            return new Promise(function (res) { setTimeout(res, 5000); }).then(function () { return download(f, 0); });
-          }
-          return new Promise(function (res) { setTimeout(res, 1000 * (tries + 1)); }).then(function () { return download(f, tries + 1); });
-        });
-      }
-      var queue = todo.slice();
-      function worker() { var f = queue.shift(); return f ? download(f).then(worker) : null; }
-      var jobs = [];
-      for (var i = 0; i < (quiet ? 3 : 6); i++) jobs.push(worker());
-      return Promise.all(jobs).then(function () {
-        clearInterval(timer);
-        s.files = files;
-        // Complete: written last, so a visit that stopped half way carries on where it was on the next one.
-        // The headers this install's downloads came with, never mixed with an older record's (the host may have moved
-        // from COOP+COEP to Document-Isolation-Policy since); an install that downloaded nothing keeps the older ones.
-        if (!Object.keys(iso).length) iso = isoKept;
-        return writeFile(s.app, L.cache + '.json', JSON.stringify({ complete: true, version: P.version, files: files, types: types, headers: iso }));
-      }).then(function () { return dropOld(s); })
-        .then(function () { console.log('slicer installed: ' + Math.round(total / 1e6) + ' MB, ' + Math.round(reused / 1e6) + ' MB kept from the last version'); });
-    });
-  }
-  // Earlier versions (their records, and the objects only they used); also the Cache Storage copies of the loader
-  // before this one.
-  function dropOld(s) {
-    var keep = {};
-    Object.keys(s.files).forEach(function (u) { keep[s.files[u]] = 1; });
-    return names(s.app).then(function (versions) {
-      return Promise.all(Object.keys(versions).filter(function (n) { return n.indexOf(PREFIX) === 0 && n !== L.cache + '.json'; })
-        .map(function (n) { return s.app.removeEntry(n); }));
-    }).then(function () { return names(s.objects); }).then(function (have) {
-      return Promise.all(Object.keys(have).filter(function (n) { return !keep[n]; }).map(function (n) { return s.objects.removeEntry(n).catch(function () {}); }));
-    }).then(function () {
-      if (typeof caches === 'undefined') return;
-      return caches.keys().then(function (ns) {
-        return Promise.all(ns.filter(function (n) { return n.indexOf(PREFIX) === 0; }).map(function (n) { return caches.delete(n); }));
-      });
-    }).catch(function (e) { console.error('slicer install: old versions not removed: ' + e); });
   }
   function screenNow(share, text) { if (window.SLICER_CREDIT) window.SLICER_CREDIT.show(share, text); }
   var screen = screenNow;
@@ -349,7 +374,7 @@
             if (!later) return;
             stats.installLater = 'running';
             var t0 = performance.now();
-            return later().then(function () { stats.installLater = Math.round(performance.now() - t0); },
+            return later().then(function (said) { stats.installLater = Math.round(performance.now() - t0); if (said) console.log(said); },
               function (e) { stats.installLater = 'failed'; console.error('slicer install (background): ' + e); });
           });
         }, 1000);
