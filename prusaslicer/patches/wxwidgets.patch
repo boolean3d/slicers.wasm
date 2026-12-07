@@ -11407,12 +11407,14 @@ index e1412ab3dd..896be156c4 100644
  }
  
  bool wxAnyButton::PerformAction(const wxControlAction& action,
-@@ -94,7 +95,7 @@ wxSize wxAnyButton::DoGetBestClientSize() const
+@@ -94,7 +95,9 @@ wxSize wxAnyButton::DoGetBestClientSize() const
  {
      wxClientDC dc(wxConstCast(this, wxAnyButton));
      wxCoord width, height;
 -    dc.GetMultiLineTextExtent(GetLabel(), &width, &height);
-+    dc.GetMultiLineTextExtent(GetLabelText(), &width, &height);
++    // a wxBitmapButton shows its bitmap only, as on every desktop port: its label (Bambu Studio's filament number chip
++    // carries one) takes no room and is not drawn (wxControlRenderer::DrawButtonLabel)
++    dc.GetMultiLineTextExtent(IsKindOf(wxClassInfo::FindClass("wxBitmapButton")) ? wxString() : GetLabelText(), &width, &height);
  
      if ( m_bitmap.IsOk() )
      {
@@ -11488,7 +11490,7 @@ index 70b27679fa..e1c2d6a4bc 100644
  
          m_renderer->DrawButtonLabel(m_dc,
 -                                    label,
-+                                    ctrl->GetLabelText(),
++                                    m_window->IsKindOf(wxClassInfo::FindClass("wxBitmapButton")) ? wxString() : ctrl->GetLabelText(),
                                      bitmap,
                                      rectLabel,
                                      m_window->GetStateFlags(),
