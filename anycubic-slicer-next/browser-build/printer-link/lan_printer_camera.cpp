@@ -168,7 +168,10 @@ int b3d_ReadSample(Bambu_Tunnel t, Bambu_Sample *sample)
 {
     Camera                     *c = cam(t);
     std::lock_guard<std::mutex> l(c->m);
-    if (!c->error.empty()) return Bambu_stream_end;
+    // camera-share-1207: the helper could not keep the picture coming: a network error (-1), as the desktop plug-in
+    // gives for a dropped stream, so the program says "check the network" and plays again by itself. Bambu_stream_end
+    // (1) read as "Multi-device/client simultaneous liveview is not supported" and was never retried (MediaPlayCtrl::Stop).
+    if (!c->error.empty()) return -1;
     if (c->video || c->frames.empty()) return Bambu_would_block;
     c->current = std::move(c->frames.front());
     c->frames.pop_front();

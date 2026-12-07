@@ -48,7 +48,8 @@ var B3DLan = typeof B3DHelper === 'undefined' || !B3DHelper ? null : (function (
     // link per line, so a line that dropped and opened again (its log: "tab gone", "tab linked") reached no printer
     // while the program still showed it linked: Stop, Pause and the reports went nowhere. The desktop's link is the
     // program's own MQTT session, which it keeps; here the line asks again for every printer the program linked.
-    relinked: function (ws) { for (const m of links.values()) ws.send(m); },
+    // camera-share-1207: and its open cameras (a dropped line stopped them there; the picture froze), after the connects
+    relinked: function (ws) { for (const m of links.values()) ws.send(m); for (const m of cams.values()) ws.send(m); },
     // the program's own background calls (the printer search at start, a disconnect)
     background: function (r) { return r.op === 'discover' || r.op === 'disconnect'; },
     quiet: function (r) { return r.op === 'discover' || r.op === 'disconnect' || r.op === 'camera_got' || r.op === 'hello'; },
@@ -62,9 +63,13 @@ var B3DLan = typeof B3DHelper === 'undefined' || !B3DHelper ? null : (function (
     search: true,   // none showed up after a while: the box offers Search my network and the address, typed (net-worker.js searchRow)
   });
   const links = new Map();   // dev_id -> the program's connect request, kept until it disconnects
+  const cams = new Map();    // dev_id -> the program's camera request, kept until it turns that camera off
   function send(m) {
     if (typeof m === 'string' && (m.indexOf('"op":"connect"') >= 0 || m.indexOf('"op":"disconnect"') >= 0)) {
       try { const r = JSON.parse(m); if (r.op === 'connect') links.set(r.dev_id, m); else if (r.op === 'disconnect') links.delete(r.dev_id); } catch (e) { /* not a request */ }
+    }
+    if (typeof m === 'string' && m.indexOf('"op":"camera"') >= 0) {
+      try { const r = JSON.parse(m); if (r.on === false) cams.delete(r.dev_id); else cams.set(r.dev_id, m); } catch (e) { /* not a request */ }
     }
     line.send(m);
   }
