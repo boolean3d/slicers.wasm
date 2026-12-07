@@ -141,6 +141,10 @@
     } catch (e) { /* the browser refused */ }
   });
   document.addEventListener('fullscreenchange', fullShown);
+  // In full screen the program also gets the keys a browser tab keeps for itself (Ctrl+N New project, Ctrl+W, Ctrl+T,
+  // Ctrl+Tab Switch tab page, Ctrl+PgUp/PgDn), as on the desktop: the browser's keyboard lock holds them for the page while
+  // it is full screen (asked once; outside full screen the browser keeps them). Esc still leaves full screen.
+  if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock(['KeyN', 'KeyW', 'KeyT', 'Tab', 'PageUp', 'PageDown']).catch(function () {});
   if (!document.documentElement || !document.documentElement.requestFullscreen) full.style.display = 'none';
   bar.appendChild(install);
   bar.appendChild(full);

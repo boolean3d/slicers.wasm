@@ -44,6 +44,33 @@
     });
   };
 
+  // ---- files dropped from the computer --------------------------------------------------------------------------------
+  // A file dragged from the computer onto the program opens as on the desktop (Bambu Studio and OrcaSlicer: on the
+  // plate, a 3MF as a project). The browser hands the page the files; they are written where the browser's file picker
+  // puts what it picks (Uploads/, filedlg.cpp) and given to the window under the drop point through its wx drop target
+  // (wxWasmInDropFiles, app.cpp). Without this the browser took the drop itself and opened or downloaded the file.
+  // Drops that carry no files (text, a link) and drops on a web page inside the program (an iframe) are left alone.
+  var hasFiles = function (e) { var t = e.dataTransfer && e.dataTransfer.types; return !!t && Array.prototype.indexOf.call(t, 'Files') >= 0; };
+  window.addEventListener('dragover', function (e) {
+    if (!running() || !hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('drop', function (e) {
+    if (!running() || !hasFiles(e)) return;
+    e.preventDefault();
+    var files = Array.prototype.slice.call(e.dataTransfer.files || []);
+    if (!files.length) return;
+    var x = e.clientX, y = e.clientY, dir = '/home/web_user/Uploads';
+    Promise.all(files.map(function (f) { return f.arrayBuffer().then(function (b) { return { name: f.name, bytes: new Uint8Array(b) }; }); }))
+      .then(function (read) {
+        FS.mkdirTree(dir);
+        var names = read.map(function (r) { FS.writeFile(dir + '/' + r.name, r.bytes); return dir + '/' + r.name; });
+        Module.wxCall('_wxWasmInDropFiles', [x, y, stringToNewUTF8(names.join('\n'))], { free: [2] });
+      })
+      .catch(function (err) { console.error('dropped files: ' + (err && err.message || err)); });
+  });
+
   // ---- leaving the page ---------------------------------------------------------------------------------------------
   // Today owx/src/wasm/app.cpp:759-781 UnloadCallback ran the wx close event inside the browser's beforeunload and
   // returned "veto" (every modal answered Cancel without showing). From a worker that cannot happen: beforeunload is
