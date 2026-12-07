@@ -10460,6 +10460,22 @@ diff --git a/src/common/popupcmn.cpp b/src/common/popupcmn.cpp
 index e959f1a775..d7a6586aef 100644
 --- a/src/common/popupcmn.cpp
 +++ b/src/common/popupcmn.cpp
+@@ -176,7 +176,14 @@ void wxPopupWindowBase::Position(const wxPoint& ptOrigin,
+             // do position the control above the window
+             y -= size.y + sizeSelf.y;
+         }
+-        //else: not enough space below nor above, leave below
++#ifdef __WXWASM__
++        // not enough space below nor above: keep it on the screen, its bottom at the screen's bottom, as the desktop
++        // toolkits place a menu (GTK, MSW); a right-click low in the window ran the menu off the page
++        else
++            y = wxMax(posScreen.y, posScreen.y + sizeScreen.y - sizeSelf.y);
++#else
++        //else: not enough space below nor above, leave below
++#endif
+     }
+ 
+     // now check left/right too
 @@ -367,7 +367,7 @@ bool wxPopupTransientWindow::Show( bool show )
      }
  #endif
@@ -15963,7 +15979,7 @@ new file mode 100644
 index 0000000000..21474c4b99
 --- /dev/null
 +++ b/src/wasm/app.cpp
-@@ -0,0 +1,1204 @@
+@@ -0,0 +1,1227 @@
 +/////////////////////////////////////////////////////////////////////////////
 +// Name:        src/wasm/app.cpp
 +// Purpose      wxApp implementation
@@ -17166,6 +17182,29 @@ index 0000000000..21474c4b99
 +    memset(&f, 0, sizeof f);
 +    FocusCallback(focus ? EMSCRIPTEN_EVENT_FOCUS : EMSCRIPTEN_EVENT_BLUR, &f, wxWasmApp());
 +}
++
++#if wxUSE_DRAG_AND_DROP
++// Files dragged from the computer and dropped on the page (page-extras.js wrote them into the program's files, under
++// Uploads/; names joined by '\n'). As wxMSW (WM_DROPFILES) and wxGTK (drag_data_received) hand them over: the window
++// under the drop point, or the first of its parents with a drop target, gets them, a wxFileDropTarget through
++// OnDropFiles at the point in its own coordinates (Bambu Studio's and OrcaSlicer's plate: PlaterDropTarget opens them).
++void EMSCRIPTEN_KEEPALIVE wxWasmInDropFiles(int cx, int cy, const char* utf8names)
++{
++    if (!wxWasmApp()) return;
++    const wxArrayString names = wxSplit(wxString::FromUTF8(utf8names), '\n', '\0');
++    const wxPoint at(cx, cy - wxWasmPageTop());   // (z55b) the screen of wx starts under the page's header
++    wxWasmQueueUserInput([=]() {
++        for (wxWindow* w = wxFindWindowAtPoint(at); w; w = w->GetParent())
++        {
++            wxFileDropTarget* target = dynamic_cast<wxFileDropTarget*>(w->GetDropTarget());
++            if (!target) continue;
++            const wxPoint p = w->ScreenToClient(at);
++            target->OnDropFiles(p.x, p.y, names);
++            return;
++        }
++    });
++}
++#endif // wxUSE_DRAG_AND_DROP
 +
 +}  // extern "C"
 diff --git a/src/wasm/bitmap.cpp b/src/wasm/bitmap.cpp

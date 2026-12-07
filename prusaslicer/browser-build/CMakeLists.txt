@@ -135,7 +135,7 @@ target_link_options(PrusaSlicer PRIVATE
     "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge-web.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-extras.js" "SHELL:--pre-js ${WX_SRC}/build/wasm/wx.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../wxwidgets-drawing/js/graphics-context.js"
     "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/start-up.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/net/net-worker.js"
     "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared-js-prusaslicer/gl-no-context.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared-js-prusaslicer/pthread-spares.js"
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free"
+    "-sEXPORTED_FUNCTIONS=_main,_wxWasmInDropFiles,_malloc,_free"
     "SHELL:--shell-file ${WX_SRC}/build/wasm/template.html" ${_preload})
 # the --pre-js files and the page template are link inputs the link line does not track: a change relinks
 set_property(TARGET PrusaSlicer APPEND PROPERTY LINK_DEPENDS "${WX_SRC}/build/wasm/wx.js" "${CMAKE_CURRENT_SOURCE_DIR}/../wxwidgets-drawing/js/graphics-context.js"
