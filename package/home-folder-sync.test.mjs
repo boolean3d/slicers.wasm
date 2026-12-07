@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const ctx = {};
-vm.runInNewContext(fs.readFileSync(new URL('home-folder-sync.js', import.meta.url), 'utf8') + '\nthis.m = b3dConfMerge; this.am = b3dAccountModels;', ctx);
+vm.runInNewContext(fs.readFileSync(new URL('home-folder-sync.js', import.meta.url), 'utf8') + '\nthis.m = b3dConfMerge; this.am = b3dAccountModels; this.bk = b3dBackup;', ctx);
 const { merge, test: isConf } = ctx.m;
 const j = (o) => JSON.stringify(o, null, 4);
 const agreed = {
@@ -139,4 +139,44 @@ test('printer list: a model the person added later stays; a printer gone from th
   assert.equal(conf.b3d.account_models, 'Bambu Lab H2S');
   assert.equal(ctx.am.read(''), null, 'no models in the address: nothing to do');
   assert.deepEqual(plain(ctx.am.read('Bambu Lab X1 Carbon')), [{ model: 'Bambu Lab X1 Carbon', nozzles: ['0.4'] }]);
+});
+
+// The project backup (slicer-keeps-work-1207): which backup folder a starting tab puts back.
+const F1 = '/tmp/bamboo_model/Mon_Dec_07/11_17_50#42#51', F2 = '/tmp/bamboo_model/Mon_Dec_07/11_18_29#42#51', F3 = '/tmp/orcaslicer_model/Mon_Dec_07/12_00_00#42#7';
+const files = (folder, mtime, project = true) => Object.fromEntries([
+  [folder + '/3D/Objects/object_1.model', { mtime }], [folder + '/_temp_1.config', { mtime }],
+  ...(project ? [[folder + '/.3mf', { mtime }]] : [])]);
+
+test('backup: a closed tab\'s project is put back (no lock); nothing else is dropped', () => {
+  const p = ctx.bk.plan(files(F1, 100), { [F1]: 'tabA' }, {});
+  assert.equal(p.folder, F1);
+  assert.deepEqual([...p.back].sort(), Object.keys(files(F1, 100)).sort());
+  assert.deepEqual([...p.drop], []);
+});
+
+test('backup: a tab still open keeps its folder; it is neither put back nor dropped', () => {
+  const p = ctx.bk.plan(files(F1, 100), { [F1]: 'tabA' }, { tabA: 1 });
+  assert.equal(p.folder, null);
+  assert.deepEqual([...p.back], []);
+  assert.deepEqual([...p.drop], []);
+  assert.deepEqual([...p.dropOwners], []);
+});
+
+test('backup: reloaded twice before answering, the empty newer start does not hide the work', () => {
+  const p = ctx.bk.plan({ ...files(F1, 100), ...files(F2, 200, false) }, { [F1]: 'tabA', [F2]: 'tabB' }, {});
+  assert.equal(p.folder, F1);
+  assert.deepEqual([...p.drop].sort(), Object.keys(files(F2, 200, false)).sort());
+  assert.deepEqual([...p.dropOwners], [F2]);
+});
+
+test('backup: of two closed projects the newer is offered, the older dropped (Orca\'s folder too)', () => {
+  const p = ctx.bk.plan({ ...files(F1, 100), ...files(F3, 300) }, { [F1]: 'a', [F3]: 'b' }, {});
+  assert.equal(p.folder, F3);
+  assert.deepEqual([...p.drop].sort(), Object.keys(files(F1, 100)).sort());
+});
+
+test('backup: lock.txt is never put back; owners of folders with no files left are let go', () => {
+  const p = ctx.bk.plan({ ...files(F1, 100), [F1 + '/lock.txt']: { mtime: 100 } }, { [F1]: 'a', [F2]: 'gone' }, {});
+  assert.equal(p.back.some((x) => x.endsWith('lock.txt')), false);
+  assert.deepEqual([...p.dropOwners], [F2]);
 });

@@ -200,6 +200,46 @@ var b3dAccountModels = (function () {
   return { read: read, apply: apply };
 })();
 
+// THE PROJECT BACKUP (slicer-keeps-work-1207, his report 12-07: "I reloaded the tab and the data's just gone"):
+// Bambu Studio and the OrcaSlicer family write the open project every few seconds into a backup folder under the
+// computer's temporary folder (Model::get_backup_path: <temp>/bamboo_model/<day>/<time>#<pid>#<id>, Orca's
+// orcaslicer_model) and name it in the settings file (app/last_backup_path); a start after a crash finds it there and
+// asks "Restore" (Plater.cpp EVT_RESTORE_PROJECT, bbs_3mf.cpp has_restore_data). In the tab /tmp is memory, so a
+// reload wiped it. The folder is kept in this browser (database b3d-backup-<app>, never the account: on the desktop
+// it stays on the computer) and put back before the program starts. A folder whose tab is still open is that tab's
+// work in progress (its lock.txt says "in use"); a closed tab's is put back without its lock.txt, so the program offers
+// it. Only the newest closed folder holding a project (.3mf) is kept; the settings file is pointed at it, so a second
+// reload before answering (which started an empty project) still offers the work. Older ones are dropped, as the
+// program does after its question.
+var b3dBackup = (function () {
+  var ROOT = /^\/tmp\/\w+_model\//;
+  function folderOf(p) { var m = /^(\/tmp\/\w+_model\/[^/]+\/[^/]+)\//.exec(p); return m ? m[1] : null; }
+  /** files: path -> {mtime}; owners: folder -> tab id; live: tab ids still open.
+   *  -> {folder: the one to offer or null, back: [paths to put back], drop: [paths to forget], dropOwners: [folders]} */
+  function plan(files, owners, live) {
+    var folders = {};
+    Object.keys(files).forEach(function (p) {
+      var f = folderOf(p); if (!f) return;
+      (folders[f] = folders[f] || { paths: [], project: 0 }).paths.push(p);
+      if (p === f + '/.3mf') folders[f].project = +files[p].mtime || 1;
+    });
+    var best = null;
+    Object.keys(folders).forEach(function (f) {
+      if (live[owners[f]]) return;
+      if (folders[f].project && (!best || folders[f].project > folders[best].project)) best = f;
+    });
+    var out = { folder: best, back: [], drop: [], dropOwners: [] };
+    Object.keys(folders).forEach(function (f) {
+      if (live[owners[f]]) return;
+      if (f === best) out.back = folders[f].paths.filter(function (p) { return !/\/lock\.txt$/.test(p); });
+      else { out.drop = out.drop.concat(folders[f].paths); out.dropOwners.push(f); }
+    });
+    Object.keys(owners).forEach(function (f) { if (!folders[f] && !live[owners[f]]) out.dropOwners.push(f); });
+    return out;
+  }
+  return { ROOT: ROOT, folderOf: folderOf, plan: plan };
+})();
+
 (function () {
   if (typeof Module === 'undefined') return;   // loaded by the tests, not by a slicer page
   var HOME = '/home/web_user';
@@ -329,20 +369,130 @@ var b3dAccountModels = (function () {
   function watch() {
     var FS = Module.FS;
     function under(p) { return typeof p === 'string' && (p === HOME || p.indexOf(HOME + '/') === 0); }
-    function wrap(name, test) {
+    function touched(p) { if (under(p)) soon(); else if (typeof p === 'string' && b3dBackup.ROOT.test(p)) backupSoon(); }
+    function wrap(name, paths) {
       var f = FS[name];
-      FS[name] = function () { var r = f.apply(this, arguments); if (test.apply(null, arguments)) soon(); return r; };
+      FS[name] = function () { var r = f.apply(this, arguments); paths.apply(null, arguments).forEach(touched); return r; };
     }
-    wrap('close', function (stream) { return (stream.flags & 3) !== 0 && under(stream.path); });
-    wrap('rename', function (a, b) { return under(a) || under(b); });
-    wrap('unlink', under);
-    wrap('rmdir', under);
-    wrap('utime', under);
-    wrap('truncate', under);
+    wrap('close', function (stream) { return (stream.flags & 3) !== 0 ? [stream.path] : []; });
+    wrap('rename', function (a, b) { return [a, b]; });
+    ['unlink', 'rmdir', 'utime', 'truncate'].forEach(function (n) { wrap(n, function (p) { return [p]; }); });
     // Anything the wrappers miss is caught by a slow look round.
     setInterval(save, 15000);
-    addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') save(); });
-    addEventListener('pagehide', save);
+    setInterval(backupSave, 15000);
+    addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') { save(); backupSave(); } });
+    addEventListener('pagehide', function () { save(); backupSave(); });
+  }
+
+  // ── The project backup (b3dBackup above) ─────────────────────────
+  // This tab's id, held as a Web Lock while the tab lives: another tab sees whose backup folder is still in use.
+  var TAB = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), bdb = null, bkept = {}, bowners = {};
+  // A reload starts the new page before the old one's lock is let go, so a page also marks itself closed as it goes
+  // (pagehide; a page kept in the back-forward cache takes the mark off when it comes back).
+  var CLOSED = 'b3d-tab-closed:' + APP + ':';
+  try { if (navigator.locks) navigator.locks.request('b3d-tab:' + APP + ':' + TAB, function () { return new Promise(function () {}); }); } catch (e) { /* no locks */ }
+  addEventListener('pagehide', function () { try { localStorage.setItem(CLOSED + TAB, String(Date.now())); } catch (e) { /* no storage */ } });
+  addEventListener('pageshow', function (e) { if (e.persisted) try { localStorage.removeItem(CLOSED + TAB); } catch (x) { /* no storage */ } });
+  function bopen() {
+    return new Promise(function (ok, fail) {
+      var r = indexedDB.open('b3d-backup-' + APP, 1);
+      r.onupgradeneeded = function () { ['files', 'owners'].forEach(function (n) { if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); }); };
+      r.onsuccess = function () { ok(r.result); }; r.onerror = function () { fail(r.error); };
+    });
+  }
+  function ball(store) {
+    return new Promise(function (ok, fail) {
+      var c = bdb.transaction(store).objectStore(store).openCursor(), out = {};
+      c.onsuccess = function () { var k = c.result; if (!k) return ok(out); out[k.key] = k.value; k.continue(); };
+      c.onerror = function () { fail(c.error); };
+    });
+  }
+  function bwrite(store, puts, dels) {
+    return new Promise(function (ok, fail) {
+      var t = bdb.transaction(store, 'readwrite'), s = t.objectStore(store);
+      for (var k in puts) s.put(puts[k], k);
+      (dels || []).forEach(function (k) { s.delete(k); });
+      t.oncomplete = ok; t.onerror = function () { fail(t.error); }; t.onabort = function () { fail(t.error); };
+    });
+  }
+  function liveTabs() {
+    if (!navigator.locks || !navigator.locks.query) return Promise.resolve({});
+    return navigator.locks.query().then(function (q) {
+      var live = {}, pre = 'b3d-tab:' + APP + ':';
+      (q.held || []).concat(q.pending || []).forEach(function (l) { if (l.name && l.name.indexOf(pre) === 0) live[l.name.slice(pre.length)] = 1; });
+      try {
+        for (var i = localStorage.length - 1; i >= 0; i--) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf(CLOSED) === 0) { var id = k.slice(CLOSED.length); if (live[id]) delete live[id]; else localStorage.removeItem(k); }
+        }
+      } catch (e) { /* no storage */ }
+      return live;
+    }, function () { return {}; });
+  }
+  /** Before the program starts: a closed tab's project backup put back, the settings file pointed at it. */
+  function backupIn() {
+    var FS = Module.FS, files, owners;
+    return bopen().then(function (d) { bdb = d; return Promise.all([ball('files'), ball('owners'), liveTabs()]); }).then(function (r) {
+      files = r[0]; owners = r[1];
+      var p = b3dBackup.plan(files, owners, r[2]), bytes = 0;
+      p.back.forEach(function (a) {
+        var f = files[a];
+        try {
+          FS.mkdirTree(a.slice(0, a.lastIndexOf('/')));
+          FS.writeFile(a, f.data); FS.utime(a, f.mtime, f.mtime);
+          bkept[a] = +f.mtime + ':' + f.data.length; bytes += f.data.length;
+        } catch (e) { console.error('b3d backup: could not put back ' + a + ': ' + e); }
+      });
+      if (p.folder) {
+        bowners[p.folder] = TAB;
+        var at = confPath();
+        try {
+          var c = JSON.parse(new TextDecoder().decode(FS.readFile(at)));
+          c.app = c.app || {};
+          if (c.app.last_backup_path !== p.folder) { c.app.last_backup_path = p.folder; FS.writeFile(at, JSON.stringify(c, null, 4) + '\n'); }
+        } catch (e) { console.error('b3d backup: settings file: ' + e); }
+        console.log('b3d backup: unsaved project put back (' + p.back.length + ' files, ' + (bytes / 1e6).toFixed(2) + ' MB) from ' + p.folder);
+      }
+      if (p.drop.length || p.dropOwners.length) console.log('b3d backup: dropped ' + p.dropOwners.length + ' older backups');
+      var mine = {}; if (p.folder) mine[p.folder] = TAB;
+      return Promise.all([bwrite('files', {}, p.drop), bwrite('owners', mine, p.dropOwners)]);
+    }).catch(function (e) { console.error('b3d backup: ' + e); });
+  }
+  function backupWalk() {
+    var FS = Module.FS, out = {};
+    (function dir(abs) {
+      var names; try { names = FS.readdir(abs); } catch (e) { return; }
+      names.forEach(function (n) {
+        if (n === '.' || n === '..') return;
+        var a = abs + '/' + n, st; try { st = FS.stat(a); } catch (e) { return; }
+        if (FS.isDir(st.mode)) { if (abs !== '/tmp' || /_model$/.test(n)) dir(a); }
+        else if (FS.isFile(st.mode) && b3dBackup.ROOT.test(a) && !/\/lock\.txt$/.test(a)) out[a] = st;
+      });
+    })('/tmp');
+    return out;
+  }
+  var bsaving = null, bagain = false, btimer = 0;
+  function backupSoon() { clearTimeout(btimer); btimer = setTimeout(backupSave, 800); }
+  function backupSave() {
+    if (!bdb) return Promise.resolve();
+    if (bsaving) { bagain = true; return bsaving; }
+    var now = backupWalk(), puts = {}, dels = [], next = {}, folders = {}, oput = {}, odel = [];
+    Object.keys(now).forEach(function (a) {
+      var s = +now[a].mtime + ':' + now[a].size, f = b3dBackup.folderOf(a);
+      if (f) folders[f] = 1;
+      if (bkept[a] === s) { next[a] = s; return; }
+      try { puts[a] = { data: Module.FS.readFile(a), mtime: +now[a].mtime }; next[a] = s; } catch (e) { /* gone meanwhile */ }
+    });
+    for (var a in bkept) if (!(a in now)) dels.push(a);
+    Object.keys(folders).forEach(function (f) { if (bowners[f] !== TAB) oput[f] = bowners[f] = TAB; });
+    Object.keys(bowners).forEach(function (f) { if (!folders[f]) { odel.push(f); delete bowners[f]; } });
+    if (!Object.keys(puts).length && !dels.length && !Object.keys(oput).length && !odel.length) return Promise.resolve();
+    bsaving = Promise.all([bwrite('owners', oput, odel), bwrite('files', puts, dels)]).then(function () {
+      bkept = next;
+      console.log('b3d backup: kept ' + Object.keys(puts).length + ' changed, ' + dels.length + ' removed');
+    }).catch(function (e) { console.error('b3d backup: could not keep the project backup: ' + e); })
+      .then(function () { bsaving = null; if (bagain) { bagain = false; return backupSave(); } });
+    return bsaving;
   }
 
   // ── The password store ───────────────────────────────────────────
@@ -947,6 +1097,7 @@ var b3dAccountModels = (function () {
           return printerFor().then(pickPrinter, function () {});
         });
       })
+      .then(backupIn)
       .then(function () {
         keyringIn();
         watch();
