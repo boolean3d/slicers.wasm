@@ -22584,7 +22584,7 @@ new file mode 100644
 index 0000000..9f4f92b
 --- /dev/null
 +++ b/src/wasm/font.cpp
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,502 @@
 +/////////////////////////////////////////////////////////////////////////////
 +// Name:        wx/wasm/font.cpp
 +// Purpose:     wxFont implementation
@@ -22825,6 +22825,18 @@ index 0000000..9f4f92b
 +                                  wxCoord *descent,
 +                                  wxCoord *externalLeading) const
 +{
++    // As the desktop ports measure it (wxTextMeasureBase::GetTextExtent, wxCairoContext::GetTextExtent): an empty
++    // string is 0 x 0 unless its descent or leading is asked for. Bambu Studio's StaticLine takes its height from its
++    // label, "" under each sidebar title: one text line each made every section ~17 px taller than on the desktop.
++    if ( string.empty() && descent == NULL && externalLeading == NULL )
++    {
++        if ( x != NULL )
++            *x = 0;
++        if ( y != NULL )
++            *y = 0;
++        return;
++    }
++
 +    wxString fontInfoDesc = m_nativeFontInfo.ToString();
 +    const wxScopedCharBuffer fontBuf = fontInfoDesc.utf8_str();
 +    const char *fontString = fontBuf.data();
@@ -23556,7 +23568,7 @@ new file mode 100644
 index 0000000..faf35b0
 --- /dev/null
 +++ b/src/wasm/graphics.cpp
-@@ -0,0 +1,968 @@
+@@ -0,0 +1,970 @@
 +/////////////////////////////////////////////////////////////////////////////
 +// Name:        src/wasm/graphics.cpp
 +// Purpose:     wxGraphicsContext for the wasm port, drawn with the browser's 2D canvas
@@ -24221,6 +24233,8 @@ index 0000000..faf35b0
 +        if ( externalLeading ) *externalLeading = 0;
 +        wxCHECK_RET(!m_font.IsNull(), wxT("wxWasmGraphicsContext::GetTextExtent - no valid font set"));
 +
++        if ( str.empty() && !descent && !externalLeading )
++            return;   // as wxCairoContext: an empty string is 0 x 0
 +        double m[3];
 +        EM_ASM({ wxgcMeasure(UTF8ToString($0), UTF8ToString($1), $2); },
 +               static_cast<const char*>(str.utf8_str()), Font()->m_css.data(), m);
