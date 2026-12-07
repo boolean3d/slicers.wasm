@@ -228,6 +228,8 @@
 //   B3DHelper.line(o): one line to the helper and its box. o (all optional):
 //     text(s) / binary(bytes, ws)   what the helper says that is not about pairing (Bambu: to the program)
 //     hello                          extra hello fields        paired(ws)   after this browser pairs (Bambu: its printer search again)
+//     relinked(ws)                   the line opened again after it dropped: sent before anything queued (Bambu: its
+//                                    printer links, which the helper drops with the old line)
 //     background(r)                  a request the program makes by itself (sent only once the person asks)
 //     quiet(r)                       a request that is not the person asking for a printer
 //     heard(r) -> {id, name, model, ip}   a printer the helper heard (listed in the box)   connected(r)  the printer linked: the box closes
@@ -706,10 +708,12 @@ var B3DHelper = (typeof document === 'undefined' || (typeof ENVIRONMENT_IS_PTHRE
       ws = new WebSocket(lineUrl());
       ws.binaryType = 'arraybuffer';
       ws.onopen = function () {
+        const again = opened;
         opened = true;
         console.log('b3d-lan: helper linked at ' + url);
         try { localStorage.setItem('b3d-lan-linked', '1'); } catch (e) {}
         ws.send(JSON.stringify(Object.assign({ op: 'hello', name: browserName() }, o.hello || {})));
+        if (again && o.relinked) o.relinked(ws);
         const q = queue; queue = [];
         for (const m of q) ws.send(m);
       };
