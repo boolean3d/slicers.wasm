@@ -732,8 +732,10 @@ foreach (r IN LISTS BAMBU_RESOURCES_PRELOAD)
 endforeach ()
 # the vendor presets bundle (off-thread write-presets-bundle.py): one file the worker serves the preset files from
 list(APPEND _preload "SHELL:--preload-file ${ORCA_SRC}/resources/b3d-bundle@/bambu/resources/b3d-bundle")
-add_executable(bambu_app EXCLUDE_FROM_ALL "${ORCA_SRC}/src/BambuStudio.cpp" "${ORCA_SRC}/src/CLIUtils.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/gl_compat.c" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/web_console_log.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/web_debug.cpp"
+add_executable(bambu_app EXCLUDE_FROM_ALL "${ORCA_SRC}/src/BambuStudio.cpp" "${ORCA_SRC}/src/CLIUtils.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/gl_compat.c" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/web_console_log.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/web_debug.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/fast_strtod.cpp"
     "${ENGINE_SRC}/allocator/scalable_malloc.c" "${ENGINE_SRC}/allocator/mimalloc_options.c")
+# fast_strtod.cpp: musl's strtod reads through software long double (stand-ins/fast_strtod.cpp says why)
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/stand-ins/fast_strtod.cpp" PROPERTIES INCLUDE_DIRECTORIES "${ORCA_SRC}/src")
 set_source_files_properties("${ENGINE_SRC}/allocator/mimalloc_options.c" PROPERTIES
     INCLUDE_DIRECTORIES "${EMSCRIPTEN_ROOT_PATH}/system/lib/mimalloc/include")
 # The program is named after the slicer: bambustudio.html/.js/.wasm/.data (the page itself is served as index.html by the package)
@@ -761,7 +763,7 @@ target_link_options(bambu_app PRIVATE
     -sUSE_WEBGL2=1 -sMAX_WEBGL_VERSION=2 -sMIN_WEBGL_VERSION=2 -sFULL_ES3=1
     -sEXPORTED_RUNTIME_METHODS=HEAP8,HEAPU8,HEAP32,HEAPF32,HEAPF64,FS,stringToNewUTF8 -sFORCE_FILESYSTEM=1
     "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge-web.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-extras.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/presets-bundle-reader.js" "SHELL:--pre-js ${WX_SRC}/build/wasm/wx.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../wxwidgets-drawing/js/graphics-context.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/app-fonts.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/glew-context.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/tab-cores.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/pthread-spares.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/gl-no-context.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/net/net-worker.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/start-up.js"
-    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan-printer-link.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/script-door/script-door.js" -Wl,--wrap=dlopen,--wrap=dlsym,--wrap=dlclose
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan-printer-link.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/script-door/script-door.js" -Wl,--wrap=dlopen,--wrap=dlsym,--wrap=dlclose,--wrap=strtod,--wrap=strtof,--wrap=atof
     "-sEXPORTED_FUNCTIONS=_main,_wxWasmInDropFiles,_b3d_lan_incoming,_b3d_lan_camera_frame,_b3d_lan_camera_size,_b3d_door_call,_b3d_door_now,_malloc,_free"
     "SHELL:--shell-file ${WX_SRC}/build/wasm/template.html" ${_preload})
 # A changed --pre-js or page template relinks (CMake does not see them otherwise).
