@@ -21,3 +21,4 @@
 21-BackgroundSlicingProcess-times.patch
 22-GCode-export-times.patch
 23-SeamPlacer-keep-unchanged.patch
+24-variant-string-set-once.patch

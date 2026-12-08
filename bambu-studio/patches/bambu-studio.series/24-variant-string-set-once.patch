@@ -1,0 +1,14 @@
+diff --git a/src/libslic3r/PrintConfig.cpp b/src/libslic3r/PrintConfig.cpp
+--- a/src/libslic3r/PrintConfig.cpp
++++ b/src/libslic3r/PrintConfig.cpp
+@@ -1167,7 +1167,9 @@
+         //extruder_type = etDirectDrive;
+         return variant_string;
+     }
+-    auto nozzle_volume_types = get_valid_nozzle_volume_type();
++    // (b3d) built once: the G-code processor asks for every move it reads back (GCodeProcessor::process_G1 ->
++    // get_config_index_base), and a new std::set per call cost a slice ~1.6 s of one thread in the browser
++    static const std::set<NozzleVolumeType> nozzle_volume_types = get_valid_nozzle_volume_type();
+     if (nozzle_volume_types.count(nozzle_volume_type) == 0) {
+         BOOST_LOG_TRIVIAL(error) << boost::format("unsupported NozzleVolumeType=%1%")%nozzle_volume_type;
+         //extruder_type = etDirectDrive;
