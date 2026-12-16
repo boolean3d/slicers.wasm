@@ -37,7 +37,8 @@ function page(address) {
   const html = make('html'); html.requestFullscreen = () => Promise.resolve();
   const document = { body, head, documentElement: html, createElement: make, getElementById: (id) => (id === 'main-window' ? main : null),
     querySelectorAll: () => [], addEventListener() {} };
-  Object.assign(window, { window, document, URLSearchParams, URL, setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, Module: undefined });
+  const navigator = { userAgent: "" };   // no keyboard lock, no Chrome: the corner as any browser gets it
+  Object.assign(window, { window, document, navigator, URLSearchParams, URL, setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, Module: undefined });
   return { window, body, tab, went, all: () => {
     const out = []; const walk = (n) => { out.push(n); n.children.forEach(walk); }; walk(body); return out;
   } };
