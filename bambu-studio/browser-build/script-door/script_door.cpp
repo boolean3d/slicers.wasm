@@ -306,8 +306,38 @@ void picture(const std::string &id)
     MAIN_THREAD_EM_ASM({ B3DDoor.picture(UTF8ToString($0), $1, $2, $3 >>> 0); }, id.c_str(), data.width, data.height, data.pixels.data());
 }
 
+// Every action with its inputs; help { action } gives one.
+json help(const json &args)
+{
+    json all = json::array({
+        json{{"do", "status"}, {"for", "busy, the tab, the plate, the objects"}},
+        json{{"do", "presets"}, {"args", "type (printer | filament | process), filament N"}},
+        json{{"do", "pick_preset"}, {"args", "type, name, filament N"}},
+        json{{"do", "settings"}, {"args", "tab (process | filament | printer), set { key: value }, get [keys]"}},
+        json{{"do", "results"}, {"for", "the sliced plate's time, grams, metres, cost, layers"}},
+        json{{"do", "add_part"}, {"args", "path"}},
+        json{{"do", "open_files"}, {"args", "paths"}},
+        json{{"do", "new_project"}},
+        json{{"do", "tab"}, {"args", "to (prepare | preview | device), printer"}},
+        json{{"do", "select"}, {"args", "object (or all)"}},
+        json{{"do", "clone"}, {"args", "object, copies"}},
+        json{{"do", "fill_bed"}, {"args", "object"}},
+        json{{"do", "arrange"}},
+        json{{"do", "slice"}},
+        json{{"do", "picture"}},
+        json{{"do", "export"}, {"args", "path"}},
+        json{{"do", "boxes"}}, json{{"do", "press"}, {"args", "button"}}, json{{"do", "close"}, {"args", "title"}},
+    });
+    for (auto &a : b3d_door_actions_help()) all.push_back(a);
+    const std::string one = args.value("action", "");
+    if (one.empty()) return json{{"actions", all}};
+    for (auto &a : all) if (a["do"] == one) return a;
+    throw DoorError("the door has no \"" + one + "\"");
+}
+
 json run(const std::string &id, const std::string &what, const json &args)
 {
+    if (what == "help") return help(args);
     if (what == "status") return status();
     if (what == "presets") return presets(args);
     if (what == "pick_preset") return pick_preset(args);
@@ -382,7 +412,7 @@ json run(const std::string &id, const std::string &what, const json &args)
         json r = b3d_door_action(what, args, handled);
         if (handled) return r;
     }
-    throw DoorError("the door has no \"" + what + "\"");
+    throw DoorError("the door has no \"" + what + "\"; help {} lists every action");
 }
 
 // ---- boxes: what is open on screen, and its buttons ---------------------------------------------------------------

@@ -264,7 +264,8 @@ json paint(const json &args)
         const bool on = own ? own->getBool() : wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_bool("enable_support");
         out["support_on"] = on;
         if (!on && state == EnforcerBlockerType::ENFORCER)
-            out["note"] = "support is off: painted supports print only with Enable support on (settings { set: { enable_support: 1 } })";
+            out["note"] = "support is off: painted supports print only with support on, and only the painted ones with a manual type "
+                          "(settings { set: { enable_support: 1, support_type: \"tree(manual)\" } }, or normal(manual)); an auto type adds support on every overhang";
     }
     return out;
 }
@@ -350,6 +351,9 @@ json layers(const json &args)
     const std::string add = args.value("add", std::string()), remove = args.value("remove", false) ? "yes" : "";
     if (add.empty() && remove.empty()) return json{{"marks", marks()}, {"layers", layer_zs().size()}};
 
+    // The marks sit on the sliced layers: on a plate changed since its slice the slider still shows the old layers.
+    PartPlate *plate = plater().get_partplate_list().get_curr_plate();
+    if (!plate || !plate->is_slice_result_valid()) throw ActionError("the plate changed since its slice: slice again, then mark the layer");
     const std::vector<double> zs = layer_zs();
     GLCanvas3D *pc = plater().get_preview_canvas3D();
     IMSlider *s = pc ? pc->get_gcode_viewer().get_layers_slider() : nullptr;
@@ -401,7 +405,7 @@ json layers(const json &args)
         now.push_back(r);
     }
     return json{{"layer", idx + 1}, {"z", std::round(zs[idx] * 1000) / 1000}, {"marks", now},
-                {"printer_file", "out of date: slice again for the change to be in what prints"}};
+                {"printer_file", "out of date: slice again (before the next mark too) for the change to be in what prints"}};
 }
 
 // ---- cut --------------------------------------------------------------------------------------------------------
@@ -506,6 +510,17 @@ json cut(const json &args)
                 if (std::none_of(face.begin(), face.end(), [&pt](const ExPolygon &e) { return e.contains(pt); }))
                     throw ActionError("connector " + std::to_string(i + 1) + " is not inside the cut face (part of it would be over air or a hole); "
                                       "the cut face spans " + vec(box.min).dump() + " to " + vec(box.max).dump() + " at most");
+            }
+            // ... and its whole body, at its full depth, inside the object's box (the tool's outside_bb check, :2236-2243):
+            // a plug sits on one side of the cut (its centre moved half its height along the normal), a dowel across it.
+            const Vec3d mid  = cc.attribs.type == CutConnectorType::Dowel ? on_cut[i] : on_cut[i] + normal * 0.5 * double(cc.height);
+            const Vec3d u    = rotate_m * Vec3d::UnitX(), v = rotate_m * Vec3d::UnitY();
+            for (int k = 0; k < 8; ++k) {
+                const Vec3d corner = mid + normal * ((k & 1) ? 0.5 : -0.5) * double(cc.height) + u * ((k & 2) ? 1. : -1.) * double(cc.radius) +
+                                     v * ((k & 4) ? 1. : -1.) * double(cc.radius);
+                if (!box.contains(corner))
+                    throw ActionError("connector " + std::to_string(i + 1) + " does not fit in the object at its depth (" + num(cc.height) +
+                                      " mm): make it shallower or move it in");
             }
             for (size_t j = 0; j < i; ++j)
                 if ((on_cut[j] - on_cut[i]).norm() < double(connectors[j].radius + cc.radius))
@@ -647,7 +662,7 @@ json b3d_door_actions_help()
                       "erases that kind first"}},
         json{{"do", "layers"}, {"for", "the Preview layer slider's menu: list the marks, add a pause or filament change at a layer, remove one"},
              {"args", "none: the marks; add (pause | filament | custom | template) at layer N (1 = first) or z mm, filament N, gcode; "
-                      "remove: true at layer N. Needs a sliced plate with the Preview shown once; slice again afterwards for the change to be in the printer file"}},
+                      "remove: true at layer N. Needs a sliced plate with the Preview shown once; each mark makes the slice out of date: slice again before the next mark and before printing"}},
         json{{"do", "cut"}, {"for", "the Cut tool: a level or tilted cut with plug or dowel connectors, then Perform cut"},
              {"args", "object, copy, z mm (level) or point [x, y, z] + normal [x, y, z]; keep_upper, keep_lower, flip_upper, "
                       "flip_lower, place_on_cut_upper (default true), place_on_cut_lower, to_parts; connectors: [{ at [x, y], "
@@ -672,7 +687,7 @@ json b3d_door_action(const std::string &what, const json &args, bool &handled)
     } catch (const ActionError &e) {
         throw std::runtime_error(e.what());
     } catch (const nlohmann::json::exception &e) {
-        throw std::runtime_error(what + ": an input is the wrong kind (a number where a number goes, true/false, [x, y, z]); help { action: \"" + what + "\" } gives them");
+        throw std::runtime_error(what + ": an input is the wrong kind (a number where a number goes, true/false, [x, y, z])");
     }
     handled = false;
     return json();
