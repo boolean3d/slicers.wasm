@@ -2355,10 +2355,10 @@ index 0000000..67707a2
 +</html>
 diff --git a/build/wasm/wx.js b/build/wasm/wx.js
 new file mode 100644
-index 0000000..1dacdb4
+index 0000000..7c98579
 --- /dev/null
 +++ b/build/wasm/wx.js
-@@ -0,0 +1,1626 @@
+@@ -0,0 +1,1632 @@
 +if (typeof navigator !== 'undefined') {
 +  var browserInfo = (function () {
 +    var ua = navigator.userAgent;
@@ -2611,6 +2611,7 @@ index 0000000..1dacdb4
 +  // next rAF), so the event is handled in the frame the page forwarded it instead of the one after.
 +  var wxWakeOnInput = true;   // R10: input ends the frame wait at once (one loop pass), else one frame of lag
 +  var wxFrameWaiter = null;
++  var wxWakeSoon = false;   // a wake for input is on its way (wxInstallInbox)
 +  // z50: resolves 1 when an animation frame ended the wait (the pass paints), 0 when input did (handled now, painted at the frame)
 +  var wxWaitFrame = function () {
 +    return new Promise(function (resolve) {
@@ -2697,7 +2698,12 @@ index 0000000..1dacdb4
 +      if (!d || !d.wx) return;
 +      if (d.wx === 'canvas') attachWindowCanvas(d.id, d.canvas, d.dpr);
 +      else if (d.wx === 'cfg') { wxWakeOnInput = !!d.wake; console.log('CFG wakeOnInput=' + wxWakeOnInput); }
-+      else if (d.wx === 'in') { wxInputFromPage(d); if (wxFrameWaiter) wxFrameWaiter(); }
++      // The wait ends in a task of its own, not now: input the page sent while the last pass ran is waiting here, and
++      // ending the wait now ran a whole pass (a relayout per resize or live sash move) for each message, one by one,
++      // before the next was read, so app.cpp's queue never held two to merge (wxWasmQueueMerged) and a dragged
++      // window edge or sash drew every stale size for seconds after the input stopped. Messages already here run
++      // before a new task; a lone input still wakes the loop at once.
++      else if (d.wx === 'in') { wxInputFromPage(d); if (wxFrameWaiter && !wxWakeSoon) { wxWakeSoon = true; setTimeout(function () { wxWakeSoon = false; if (wxFrameWaiter) wxFrameWaiter(); }, 0); } }
 +      else if (d.wx === 'glcanvas') wxGlAttach(d.id, d.canvas);
 +      else if (d.wx === 'fonts') wxFontsFromPage(d.faces);
 +      else if (d.wx === 'fonts-url') wxUrlFontsFromPage(d.faces);
