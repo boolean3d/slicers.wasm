@@ -465,7 +465,7 @@ void Http::priv::http_perform()
 # fetched: download_plugin stops at its start in the tab.
 target_sources(libslic3r_gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan_printer_agent.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan_printer_camera.cpp")
 # The slicer door (slicer-door): page scripts drive the plater (open, arrange, slice, export), never print.
-target_sources(libslic3r_gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/script-door/script_door.cpp")
+target_sources(libslic3r_gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/script-door/script_door.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/script-door/script_door_actions.cpp")
 orca_gui_patch(libslic3r_gui slic3r/GUI/GUI_App.cpp
     # 2.9 ends its start-up later than post_init: it shows Home, waits for it to paint, then makes the 3D view and selects
     # Home again (run_deferred_gl_init). The door's "start-up is done" (a tab asked for at start is shown) moves there.
