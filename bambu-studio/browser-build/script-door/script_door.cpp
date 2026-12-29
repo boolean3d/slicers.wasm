@@ -967,18 +967,8 @@ json tool_cut(const json &args)
     if (b3d_door::cut_misses(box, center, normal))
         throw DoorError("the cut misses the object (it spans z " + mm(box.min.z()) + " to " + mm(box.max.z()) + " mm)");
 
-    // The tool's boxes for each half (GLGizmoAdvancedCut.hpp: keep both, the upper part placed on its cut, none
-    // flipped); keep: both | upper | lower says the two keep boxes at once.
-    bool keep_upper = args.value("keep_upper", true), keep_lower = args.value("keep_lower", true);
-    if (args.contains("keep")) {
-        const std::string keep = args["keep"].get<std::string>();
-        if (keep != "both" && keep != "upper" && keep != "lower") throw DoorError("keep is both, upper or lower");
-        keep_upper = keep != "lower"; keep_lower = keep != "upper";
-    }
-    const bool flip_upper = args.value("flip_upper", false), flip_lower = args.value("flip_lower", false);
-    const bool place_upper = args.value("place_on_cut_upper", true), place_lower = args.value("place_on_cut_lower", false);
-    const bool to_parts = args.value("to_parts", false);
-    if (!keep_upper && !keep_lower) throw DoorError("keep at least one half (keep_upper, keep_lower)");
+    // The tool's boxes for each half (GLGizmoAdvancedCut.hpp: keep both, the upper part placed on its cut, none flipped).
+    const b3d_door::CutBoxes boxes = b3d_door::cut_boxes(args);
 
     // Connectors, as added on the cut face in the tool's Connectors mode: a plug (on one half, a hole in the other) or a
     // dowel (a separate pin, holes in both halves), refused where the tool refuses them.
@@ -1000,9 +990,6 @@ json tool_cut(const json &args)
         Plater::TakeSnapshot snapshot(&plater(), "Cut by Plane");
         mo->cut_connectors = connectors;
         if (has_connectors) mo->apply_cut_connectors(_u8L("Connector")); // as the tool names them
-        b3d_door::CutBoxes boxes;
-        boxes.keep_upper = keep_upper; boxes.keep_lower = keep_lower; boxes.flip_upper = flip_upper; boxes.flip_lower = flip_lower;
-        boxes.place_upper = place_upper; boxes.place_lower = place_lower; boxes.to_parts = to_parts;
         const ModelObjectCutAttributes attributes = b3d_door::cut_attributes(boxes, has_connectors, dowels, mo->cut_id.id().invalid());
         update_object_cut_id(mo->cut_id, attributes, dowels);
         const CutObjectBase cut_id = mo->cut_id;
@@ -1031,13 +1018,10 @@ json tool_cut(const json &args)
 
 void lay_on_face(ModelObject &mo, int object, int copy, const json &lay)
 {
-    Vec3d n = vec3_whole(lay, "lay");
-    if (n.norm() < 1e-9) throw DoorError("lay must not be [0, 0, 0]");
     view3d().reset_all_gizmos();
     select_copy(object, copy);
     if (!view3d().get_selection().is_single_full_instance()) throw DoorError("the copy could not be selected alone");
-    const Transform3d m = mo.instances[copy]->get_matrix(true);
-    n = (m.linear().transpose() * n.normalized()).normalized(); // to the object's own directions
+    const Vec3d n = b3d_door::lay_normal(mo.instances[copy]->get_matrix(true), vec3_whole(lay, "lay"));
     view3d().do_flatten(n, "Lay on face");
 }
 
@@ -1048,39 +1032,19 @@ json emboss(const json &args)
     int object = -1;
     ModelObject &mo = object_at(args, object);
     if (mo.instances.empty()) throw DoorError("the object has no copy on the plate");
-    const bool has_svg = args.contains("svg") && args["svg"].is_string(), has_text = args.contains("text") && args["text"].is_string();
-    if (has_svg == has_text) throw DoorError("emboss takes svg (the SVG file's text) or text (the words), one of them");
-    const double depth = args.value("depth", 1.0);
-    if (!(depth >= 0.01 && depth <= 1e4)) throw DoorError("depth is 0.01 mm or more, as the tool's Depth box allows"); // GLGizmoSVG limits.depth
-    const std::string side = args.value("side", "out");
-    if (side != "out" && side != "in") throw DoorError("side is out (it stands out of the face) or in (it goes into it)");
-    const std::string vol = args.value("volume", side == "out" ? "part" : "negative");
-    ModelVolumeType type = ModelVolumeType::MODEL_PART;
-    if (vol == "part") type = ModelVolumeType::MODEL_PART;
-    else if (vol == "negative") type = ModelVolumeType::NEGATIVE_VOLUME;
-    else if (vol == "modifier") type = ModelVolumeType::PARAMETER_MODIFIER;
-    else throw DoorError("volume is part, negative or modifier (the tool's Add part, Negative part, Modifier)");
-    int filament = 0;
-    if (args.contains("filament") && !args["filament"].is_null()) {
-        filament = args["filament"].get<int>();
-        if (filament < 1 || filament > int(filament_count()))
-            throw DoorError("this plate has filament 1 to " + std::to_string(filament_count()) + ", not " + std::to_string(filament));
-        if (type == ModelVolumeType::NEGATIVE_VOLUME) throw DoorError("a negative part is a hole: it prints in no filament");
-    }
+    const b3d_door::EmbossAsk ask = b3d_door::emboss_ask(args, filament_count());
+    const bool has_svg = ask.svg;
+    const double depth = ask.depth;
+    const ModelVolumeType type = ask.type;
+    const int filament = ask.filament;
 
     // The face: the first place a ray from `from` toward `toward` meets the object, as a click on it.
-    if (!args.contains("from") || !args.contains("toward")) throw DoorError("emboss needs from [x, y, z] and toward [dx, dy, dz] (plate mm): a ray at the face");
-    const Vec3d from = vec3_whole(args["from"], "from");
-    Vec3d toward = vec3_whole(args["toward"], "toward");
-    if (toward.norm() < 1e-9) throw DoorError("toward must not be [0, 0, 0]");
-    toward.normalize();
-    const std::vector<b3d_door::RayHit> hits = b3d_door::ray_hits(mo, from, toward);
+    const std::vector<b3d_door::RayHit> hits = b3d_door::ray_hits(mo, *ask.from, *ask.toward);
     const b3d_door::RayHit *first = b3d_door::first_on(hits);
     if (!first) throw DoorError("The middle of that face is not on the part (a hole or a gap there).");
     // Into the part: the next place the ray leaves it is how thick the wall is there.
     const double wall = b3d_door::wall_at(hits, *first);
-    if (side == "in" && wall > 0 && depth >= wall - 1e-6)
-        throw DoorError("The wall there is " + mm(wall) + " mm thick: a " + mm(depth) + " mm deep logo would go through it.");
+    b3d_door::check_wall(ask, wall);
 
     std::string name = args.value("name", std::string());
     EmbossShape shape;
@@ -1099,19 +1063,7 @@ json emboss(const json &args)
         shape = b3d_door::text_shape(words, b3d_door::font_path(args.value("font", std::string()),
                                                                  {"/wx-fonts", boost::filesystem::path(resources_dir()) / "fonts"}));
     }
-    std::optional<Vec3d> up;
-    if (args.contains("up") && !args["up"].is_null()) up = vec3_whole(args["up"], "up");
-    std::optional<double> width;
-    std::optional<Vec2d> fit;
-    if (args.contains("width") && !args["width"].is_null()) {
-        width = args["width"].get<double>();
-        if (*width <= 0) throw DoorError("width is above 0 mm");
-    } else if (args.contains("fit") && !args["fit"].is_null()) {
-        const json &f = args["fit"];
-        if (!f.is_array() || f.size() != 2) throw DoorError("fit is [u, v] in mm");
-        fit = Vec2d(f[0].get<double>(), f[1].get<double>());
-    }
-    b3d_door::Embossed made = b3d_door::emboss_on(shape, depth, side == "out", *first, up, width, fit, mo.instances[0]->get_matrix());
+    b3d_door::Embossed made = b3d_door::emboss_on(shape, depth, ask.is_outside, *first, ask.up, ask.width, ask.fit, mo.instances[0]->get_matrix());
 
     // As EmbossJob's create_volume adds it: the undo step, the volume (a cube first so the mesh is not centred), its
     // filament, its name and shape, on the bed, chosen in the object list.
@@ -1144,6 +1096,9 @@ json emboss(const json &args)
     json out{{"volume", vi}, {"name", volume->name}, {"kind", volume_kind(*volume)}, {"size", json::array({round2(made.width), round2(made.height)})},
              {"depth", depth},
              {"box", json::array({round2(b.min.x()), round2(b.min.y()), round2(b.min.z()), round2(b.max.x()), round2(b.max.y()), round2(b.max.z())})}};
+    // where the ray met the part, and which way that face looks: an open part's "top" aimed at its middle meets its floor
+    out["at"] = xyz(first->point);
+    out["normal"] = xyz(first->normal);
     if (wall > 0) out["wall"] = round2(wall);
     if (filament > 0) out["filament"] = filament;
     return out;
@@ -1721,6 +1676,18 @@ std::vector<unsigned char> read_part(const std::string &file, long long from, lo
 }
 
 /**
+ * Which printer file file_bytes reads: one kept under /tmp/door (the page's or export's), or, none named, the plate's
+ * own (fresh: written again first, when a read starts at 0 or it is not there yet). Any other file: refused.
+ */
+std::string file_to_read(const std::string &asked, long long from, bool plate_file_there, bool &fresh)
+{
+    fresh = false;
+    if (asked.empty()) { fresh = from == 0 || !plate_file_there; return PLATE_FILE; }
+    if (!std::regex_match(asked, std::regex("/tmp/door/[A-Za-z0-9_.-]+\\.gcode\\.3mf"))) throw std::runtime_error("Only a plate file this tab kept can be read.");
+    return asked;
+}
+
+/**
  * A part of a printer file, as the Boolean3d plate card reads it (cadterminal server/claude-connector/plates.js
  * readTabFile: { file, from, size } -> { from, bytes: base64, length }, the same answer as claude-line.js file_bytes).
  * Only a printer file the door or the page kept under /tmp/door, never another file of the program.
@@ -1731,11 +1698,9 @@ json file_bytes(const json &args)
     const long long from = std::max<long long>(0, args.value("from", 0LL));
     long long size = args.value("size", 0LL);
     size = size <= 0 ? 600000 : std::min<long long>(size, 600000);
-    if (file.empty()) {
-        file = PLATE_FILE;
-        if (from == 0 || !boost::filesystem::exists(file)) export_plate(file); // a read of the plate starts from its slice as it is now
-    } else if (!std::regex_match(file, std::regex("/tmp/door/[A-Za-z0-9_.-]+\\.gcode\\.3mf")))
-        throw DoorError("Only a plate file this tab kept can be read.");
+    bool fresh = false;
+    file = file_to_read(file, from, boost::filesystem::exists(PLATE_FILE), fresh);
+    if (fresh) export_plate(file); // a read of the plate starts from its slice as it is now
     long long length = 0;
     const std::vector<unsigned char> part = read_part(file, from, size, length);
     if (length < 0) throw DoorError("The sliced file of that plate is no longer in the slicer tab.");

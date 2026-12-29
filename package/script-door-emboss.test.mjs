@@ -25,11 +25,16 @@ test('emboss is a row of the door\'s table (help lists it), Bambu Studio only', 
 
 test('emboss reads every input the logo recipe sends, and answers what it reads back', () => {
   assert.match(body, /object_at\(args, object\)/, 'emboss reads object as every action does');
-  for (const k of ['svg', 'text', 'font', 'from', 'toward', 'up', 'width', 'fit', 'depth', 'side', 'volume', 'filament']) assert.match(body, new RegExp(`"${k}"`), `emboss reads ${k}`);
+  // its inputs are read and refused by emboss_ask (run natively in test/cores_test.cpp), the rest here
+  assert.match(body, /b3d_door::emboss_ask\(args, filament_count\(\)\)/);
+  assert.match(body, /b3d_door::check_wall\(ask, wall\)/);
+  const ask = CORES.slice(CORES.indexOf('inline EmbossAsk emboss_ask('), CORES.indexOf('inline void check_wall('));
+  for (const k of ['svg', 'text', 'from', 'toward', 'up', 'width', 'fit', 'depth', 'side', 'volume', 'filament']) assert.match(ask, new RegExp(`"${k}"`), `emboss reads ${k}`);
+  for (const k of ['font', 'name']) assert.match(body, new RegExp(`"${k}"`), `emboss reads ${k}`);
   for (const k of ['volume', 'name', 'size', 'box']) assert.match(body, new RegExp(`\\{"${k}", `), `the answer has ${k}`);
   // the refusals the recipe passes on to the person, in its own words
   assert.match(body, /The middle of that face is not on the part \(a hole or a gap there\)\./);
-  assert.match(body, /"The wall there is " \+ mm\(wall\) \+ " mm thick: a " \+ mm\(depth\) \+ " mm deep logo would go through it\."/);
+  assert.match(CORES, /"The wall there is " \+ mm\(wall\) \+ " mm thick: a " \+ mm\(a.depth\) \+ " mm deep logo would go through it\."/);
   // the program's own pieces, not copies: the SVG tool's shape, EmbossJob's mesh, the tools' placement, its undo step
   assert.match(CORES, /init_image\(svg\)/);
   assert.match(CORES, /create_shape_with_ids\(\*svg\.image, params\)/);

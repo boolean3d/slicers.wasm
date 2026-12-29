@@ -49,8 +49,11 @@ test('layers: the Preview slider\'s own menu (pause, filament change, custom, te
 test('cut: the Cut tool with connectors and its boxes, then the program\'s Perform cut', () => {
   assert.match(fn('json cut(const json &args)'), /return tool_cut\(args\);/);
   const body = fn('json tool_cut(const json &args)');
-  for (const k of ['z', 'point', 'normal', 'keep', 'keep_upper', 'keep_lower', 'flip_upper', 'flip_lower', 'place_on_cut_upper', 'place_on_cut_lower', 'to_parts', 'connectors', 'copy'])
-    assert.ok(body.includes(`"${k}"`) || (k === 'copy' && body.includes('copy_of(')), `cut reads ${k}`);
+  for (const k of ['z', 'point', 'normal', 'connectors']) assert.ok(body.includes(`"${k}"`), `cut reads ${k}`);
+  assert.match(body, /copy_of\(\*mo, args\)/);
+  assert.match(body, /b3d_door::cut_boxes\(args\)/, 'the keep / flip / place boxes (cut_boxes, run natively)');
+  const boxes = CORES.slice(CORES.indexOf('inline CutBoxes cut_boxes('));
+  for (const k of ['keep', 'keep_upper', 'keep_lower', 'flip_upper', 'flip_lower', 'place_on_cut_upper', 'place_on_cut_lower', 'to_parts']) assert.ok(boxes.includes(`"${k}"`), `cut reads ${k}`);
   assert.match(body, /update_object_cut_id\(mo->cut_id, attributes, dowels\)/);
   assert.match(body, /apply_cut_object_to_model\(size_t\(object\), made\)/);
   assert.match(body, /synchronize_model_after_cut\(/);
@@ -63,7 +66,7 @@ test('cut: the Cut tool with connectors and its boxes, then the program\'s Perfo
 test('transform: Lay on face through the program\'s own do_flatten, its own undo step first', () => {
   const body = fn('json transform(const json &args)');
   assert.match(body, /if \(args.contains\("lay"\)\) \{\s*lay_on_face\(mo, idx, copy_of\(mo, args\), args\["lay"\]\);/);
-  assert.match(fn('void lay_on_face('), /view3d\(\)\.do_flatten\(n, "Lay on face"\)/);
+  assert.match(fn('void lay_on_face('), /b3d_door::lay_normal\(mo.instances\[copy\]->get_matrix\(true\), vec3_whole\(lay, "lay"\)\);\s*view3d\(\)\.do_flatten\(n, "Lay on face"\)/);
   assert.match(row('transform'), /\blay\b/);
 });
 

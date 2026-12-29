@@ -36,8 +36,9 @@
 //                             the file is the plate that was shown.
 //   look { key }   the plate sliced as it is (its settings untouched), its printer file kept, with the door's own
 //                             objects and status: the connector reads where everything sits and what the slicer decided
-//   file_bytes { file, from, size }   a part of a kept printer file, as base64 (the chat's plate view reads its
-//                             toolpaths from it; only files this line kept)
+//   file_bytes { file, from, size }   a part of a kept printer file, as base64: the door's own file_bytes, passed on
+//                             (script_door.cpp; the chat's plate view reads its
+//                             toolpaths from it; only printer files kept under /tmp/door)
 //   lay, fit and show take a `key`: asked again under it, the ask joins the work under way or gets its answer.
 //   connector -> { op: 'file', id, name, rev }   a part got a newer save in Boolean3d (by anybody, in any tab)
 // THE NEWEST SAVE: a part goes onto the plate as its newest save, never a copy this tab fetched
@@ -795,22 +796,6 @@
     });
   }
 
-  /**
-   * A part of a kept printer file, for the chat's plate view (server/claude-connector/jobs.js reads the plate's
-   * toolpaths from it): `size` bytes from `from`, as base64, and the file's whole length. Only the printer files this
-   * line kept (show's `keep`), never another file of the tab.
-   */
-  function fileBytes(args) {
-    var name = String(args.file || '');
-    if (!/^\/tmp\/door\/[\w.-]+\.gcode\.3mf$/.test(name)) return Promise.resolve({ ok: false, error: 'Only a plate file this tab kept can be read.' });
-    var all;
-    try { all = FS.readFile(name); } catch (e) { return Promise.resolve({ ok: false, code: 'changed', error: 'The sliced file of that plate is no longer in the slicer tab.' }); }
-    var from = Math.max(0, args.from | 0), size = Math.max(1, Math.min(600000, args.size | 0 || 600000));
-    var part = all.subarray(from, Math.min(all.length, from + size)), bin = '';
-    for (var i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
-    return Promise.resolve({ ok: true, result: { from: from, bytes: btoa(bin), length: all.length } });
-  }
-
   /** A kept file no plate needs any more. */
   function forget(args) { try { FS.unlink(String(args.file || '')); } catch (e) { /* gone */ } return Promise.resolve({ ok: true, result: {} }); }
 
@@ -847,7 +832,6 @@
         : what === 'look' ? long(args.key, withDialogs(function () { return look(args); }))
         : what === 'send' ? send(args)
         : what === 'forget' ? forget(args)
-        : what === 'file_bytes' ? fileBytes(args)
         : what === 'export' ? Promise.resolve({ ok: false, error: 'the door has no "export" for Claude' })
         : door(what, args).then(function (a) {
           // Claude's own change to its plate through the slicer tool (clone, cut, a modifier...) is Claude's, not the

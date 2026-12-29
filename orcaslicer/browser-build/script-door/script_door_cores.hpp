@@ -74,6 +74,81 @@ inline double wall_at(const std::vector<RayHit> &hits, const RayHit &first)
     return -1;
 }
 
+
+/** emboss's inputs, read and refused as the tools' boxes refuse them (depth: GLGizmoSVG limits.depth). */
+struct EmbossAsk {
+    bool svg = false;
+    double depth = 1.0;
+    bool is_outside = true;                   // side out: it stands out of the face; in: it goes into it
+    ModelVolumeType type = ModelVolumeType::MODEL_PART;
+    int filament = 0;                         // 0: the volume's default (1)
+    std::optional<Vec3d> from, toward, up;
+    std::optional<double> width;
+    std::optional<Vec2d> fit;
+};
+inline Vec3d three(const nlohmann::json &a, const char *what)
+{
+    if (!a.is_array() || a.size() != 3) throw std::runtime_error(std::string(what) + " is three numbers [x, y, z]");
+    return Vec3d(a[0].get<double>(), a[1].get<double>(), a[2].get<double>());
+}
+inline EmbossAsk emboss_ask(const nlohmann::json &args, size_t filaments)
+{
+    EmbossAsk a;
+    const bool has_svg = args.contains("svg") && args["svg"].is_string(), has_text = args.contains("text") && args["text"].is_string();
+    if (has_svg == has_text) throw std::runtime_error("emboss takes svg (the SVG file's text) or text (the words), one of them");
+    a.svg = has_svg;
+    a.depth = args.value("depth", 1.0);
+    if (!(a.depth >= 0.01 && a.depth <= 1e4)) throw std::runtime_error("depth is 0.01 mm or more, as the tool's Depth box allows");
+    const std::string side = args.value("side", "out");
+    if (side != "out" && side != "in") throw std::runtime_error("side is out (it stands out of the face) or in (it goes into it)");
+    a.is_outside = side == "out";
+    const std::string vol = args.value("volume", a.is_outside ? "part" : "negative");
+    if (vol == "part") a.type = ModelVolumeType::MODEL_PART;
+    else if (vol == "negative") a.type = ModelVolumeType::NEGATIVE_VOLUME;
+    else if (vol == "modifier") a.type = ModelVolumeType::PARAMETER_MODIFIER;
+    else throw std::runtime_error("volume is part, negative or modifier (the tool's Add part, Negative part, Modifier)");
+    if (args.contains("filament") && !args["filament"].is_null()) {
+        a.filament = args["filament"].get<int>();
+        if (a.filament < 1 || a.filament > int(filaments))
+            throw std::runtime_error("this plate has filament 1 to " + std::to_string(filaments) + ", not " + std::to_string(a.filament));
+        if (a.type == ModelVolumeType::NEGATIVE_VOLUME) throw std::runtime_error("a negative part is a hole: it prints in no filament");
+    }
+    if (!args.contains("from") || !args.contains("toward")) throw std::runtime_error("emboss needs from [x, y, z] and toward [dx, dy, dz] (plate mm): a ray at the face");
+    a.from = three(args["from"], "from");
+    a.toward = three(args["toward"], "toward");
+    if (a.toward->norm() < 1e-9) throw std::runtime_error("toward must not be [0, 0, 0]");
+    a.toward->normalize();
+    if (args.contains("up") && !args["up"].is_null()) a.up = three(args["up"], "up");
+    if (args.contains("width") && !args["width"].is_null()) {
+        a.width = args["width"].get<double>();
+        if (*a.width <= 0) throw std::runtime_error("width is above 0 mm");
+    } else if (args.contains("fit") && !args["fit"].is_null()) {
+        const nlohmann::json &f = args["fit"];
+        if (!f.is_array() || f.size() != 2 || !(f[0].get<double>() > 0) || !(f[1].get<double>() > 0)) throw std::runtime_error("fit is [u, v] in mm, both above 0");
+        a.fit = Vec2d(f[0].get<double>(), f[1].get<double>());
+    }
+    return a;
+}
+
+/** A sunk logo as deep as the wall under it would go through it: refused, in the person's words. */
+inline void check_wall(const EmbossAsk &a, double wall)
+{
+    auto mm = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return std::string(b); };
+    if (!a.is_outside && wall > 0 && a.depth >= wall - 1e-6)
+        throw std::runtime_error("The wall there is " + mm(wall) + " mm thick: a " + mm(a.depth) + " mm deep logo would go through it.");
+}
+
+/** Lay on face: the side of the copy facing `plate_dir` on the plate, in the object's own directions (what do_flatten takes). */
+inline Vec3d lay_normal(const Transform3d &instance_no_offset, const Vec3d &plate_dir)
+{
+    if (plate_dir.norm() < 1e-9) throw std::runtime_error("lay must not be [0, 0, 0]");
+    return (instance_no_offset.linear().transpose() * plate_dir.normalized()).normalized();
+}
+
+/** The Cut tool's keep / flip / place boxes from cut's inputs (keep: both | upper | lower says the two keep boxes at once). */
+struct CutBoxes;
+inline CutBoxes cut_boxes(const nlohmann::json &args);
+
 /** The SVG tool's shape from an SVG file's text (GLGizmoSVG select_shape), kept at path (the 3MF stores it with the volume). */
 inline EmbossShape svg_shape(const std::string &text, const std::string &path)
 {
@@ -146,7 +221,7 @@ inline Embossed emboss_on(EmbossShape &shape, double depth, bool is_outside, con
     shape.projection.depth = depth;
     shape.projection.use_surface = false;
     const ExPolygons outlines = union_with_delta(shape, Emboss::UNION_DELTA, Emboss::UNION_MAX_ITERATIN);
-    if (outlines.empty()) throw std::runtime_error("the shape has no outline to emboss");
+    if (outlines.empty()) throw std::runtime_error("the shape has no outline to emboss (text: the font has no letters for it; font names another)");
     const float safe = 0.015f; // EmbossJob.cpp SAFE_SURFACE_OFFSET [mm]
     const double scale = shape.scale;
     const float offset = is_outside ? -safe : (safe - float(depth));
@@ -383,6 +458,22 @@ inline CutConnectors cut_connectors(const ModelObject &mo, int copy, const Vec3d
 
 /** The tool's keep / flip / place boxes as the cut's attributes (GLGizmoAdvancedCut::perform_cut). */
 struct CutBoxes { bool keep_upper = true, keep_lower = true, flip_upper = false, flip_lower = false, place_upper = true, place_lower = false, to_parts = false; };
+
+inline CutBoxes cut_boxes(const nlohmann::json &args)
+{
+    CutBoxes b;
+    b.keep_upper = args.value("keep_upper", true); b.keep_lower = args.value("keep_lower", true);
+    if (args.contains("keep")) {
+        const std::string keep = args["keep"].get<std::string>();
+        if (keep != "both" && keep != "upper" && keep != "lower") throw std::runtime_error("keep is both, upper or lower");
+        b.keep_upper = keep != "lower"; b.keep_lower = keep != "upper";
+    }
+    b.flip_upper = args.value("flip_upper", false); b.flip_lower = args.value("flip_lower", false);
+    b.place_upper = args.value("place_on_cut_upper", true); b.place_lower = args.value("place_on_cut_lower", false);
+    b.to_parts = args.value("to_parts", false);
+    if (!b.keep_upper && !b.keep_lower) throw std::runtime_error("keep at least one half (keep_upper, keep_lower)");
+    return b;
+}
 inline ModelObjectCutAttributes cut_attributes(const CutBoxes &b, bool has_connectors, int dowels, bool cut_id_invalid)
 {
     return only_if(has_connectors ? true : b.keep_upper, ModelObjectCutAttribute::KeepUpper) |

@@ -230,6 +230,106 @@ int main(int argc, char **argv)
         CHECK(refused(R"([{ "at": [10, 10] }, { "at": [11, 10] }])", "overlap"), "two connectors on one another are refused");
         CHECK(refused(R"([{ "at": [10, 10], "type": "dowel", "style": "frustum" }])", "frustum for a plug"), "a frustum dowel is refused, as the tool greys it out");
     }
+    {
+        // the door's inputs, read and refused as the tools refuse them
+        using nlohmann::json;
+        auto refused = [](const json &args, const char *words) {
+            try { b3d_door::emboss_ask(args, 4); } catch (const std::exception &e) { return std::string(e.what()).find(words) != std::string::npos; }
+            return false;
+        };
+        const json ray = {{"from", {10, 10, 25}}, {"toward", {0, 0, -2}}};
+        json a = ray; a["svg"] = "<svg/>"; a["side"] = "in";
+        const b3d_door::EmbossAsk in = b3d_door::emboss_ask(a, 4);
+        CHECK(!in.is_outside && in.type == ModelVolumeType::NEGATIVE_VOLUME && near(in.toward->norm(), 1), "side in: a negative part by default, the ray's direction made whole");
+        a["volume"] = "modifier"; a["filament"] = 2;
+        const b3d_door::EmbossAsk flush = b3d_door::emboss_ask(a, 4);
+        CHECK(flush.type == ModelVolumeType::PARAMETER_MODIFIER && flush.filament == 2, "flush: a modifier in filament 2");
+        json neg = ray; neg["svg"] = "<svg/>"; neg["side"] = "in"; neg["filament"] = 2;
+        CHECK(refused(neg, "prints in no filament"), "a negative part with a filament is refused");
+        json five = ray; five["text"] = "A"; five["filament"] = 5;
+        CHECK(refused(five, "filament 1 to 4, not 5"), "a filament the plate has not is refused");
+        json both = ray; both["text"] = "A"; both["svg"] = "<svg/>";
+        CHECK(refused(both, "one of them"), "svg and text together are refused");
+        json thin = ray; thin["text"] = "A"; thin["depth"] = 0;
+        CHECK(refused(thin, "0.01 mm or more"), "depth 0 is refused, as the Depth box");
+        json fit = ray; fit["text"] = "A"; fit["fit"] = {12};
+        CHECK(refused(fit, "fit is [u, v]"), "fit of one number is refused");
+        json noray; noray["text"] = "A";
+        CHECK(refused(noray, "needs from"), "no ray: refused");
+        b3d_door::EmbossAsk sunk = in; sunk.depth = 2;
+        bool through = false;
+        try { b3d_door::check_wall(sunk, 2.0); } catch (const std::exception &e) { through = std::string(e.what()) == "The wall there is 2.00 mm thick: a 2.00 mm deep logo would go through it."; }
+        CHECK(through, "a 2 mm deep logo in a 2 mm wall is refused in the person's words");
+        sunk.depth = 1.5; bool ok = true;
+        try { b3d_door::check_wall(sunk, 2.0); } catch (...) { ok = false; }
+        b3d_door::EmbossAsk raised = sunk; raised.is_outside = true; raised.depth = 5;
+        try { b3d_door::check_wall(raised, 2.0); } catch (...) { ok = false; }
+        CHECK(ok, "1.5 mm into a 2 mm wall goes; a raised one stands out whatever the wall");
+        // cut's boxes
+        auto boxes = b3d_door::cut_boxes(json{{"keep", "upper"}});
+        CHECK(boxes.keep_upper && !boxes.keep_lower && boxes.place_upper && !boxes.flip_upper, "keep upper: the upper half only, placed on its cut, not flipped (the tool's defaults)");
+        boxes = b3d_door::cut_boxes(json{{"keep", "lower"}});
+        CHECK(!boxes.keep_upper && boxes.keep_lower, "keep lower: the lower half only");
+        bool none = false;
+        try { b3d_door::cut_boxes(json{{"keep_upper", false}, {"keep_lower", false}}); } catch (...) { none = true; }
+        CHECK(none, "keeping neither half is refused");
+        // lay on face on a copy turned 90 degrees about z: the plate's +x side is the object's own -y side
+        const Transform3d turned = Geometry::rotation_transform(Vec3d(0, 0, M_PI / 2));
+        const Vec3d own = b3d_door::lay_normal(turned, Vec3d(2, 0, 0));
+        CHECK(near(own.x(), 0, 1e-9) && near(own.y(), -1, 1e-9) && near(own.z(), 0, 1e-9), "lay [1, 0, 0] on a copy turned 90 degrees: its own -y side");
+    }
+    {
+        // a copy moved, turned 90 degrees and scaled 2x: the cube spans x 10..50, y 60..100, z 0..40 on the plate
+        Model m; ModelObject *o = cube(m);
+        o->instances[0]->set_transformation(Geometry::Transformation(Geometry::assemble_transform(Vec3d(50, 60, 0), Vec3d(0, 0, M_PI / 2), Vec3d(2, 2, 2))));
+        const BoundingBoxf3 ob = o->instance_bounding_box(0);
+        CHECK(near(ob.min.x(), 10) && near(ob.max.y(), 100) && near(ob.max.z(), 40), "the moved, turned, scaled copy spans x 10..50, y 60..100, z 0..40");
+        const RayHit h = first_hit(*o, Vec3d(30, 80, 50), Vec3d(0, 0, -1));
+        EmbossShape s = b3d_door::svg_shape(BAR, "/tmp/bar.svg");
+        const auto e = b3d_door::emboss_on(s, 1.0, true, h, Vec3d(0, 1, 0), 8.0, std::nullopt, o->instances[0]->get_matrix());
+        const BoundingBoxf3 b = placed(*o, e);
+        std::printf("     on the moved copy: x %.3f..%.3f y %.3f..%.3f z %.3f..%.3f\n", b.min.x(), b.max.x(), b.min.y(), b.max.y(), b.min.z(), b.max.z());
+        CHECK(near(b.size().x(), 8) && near(b.size().y(), 4) && near(b.center().x(), 30) && near(b.center().y(), 80) && near(b.max.z(), 40.985, 0.005),
+              "on it, the logo still lands 8 x 4 mm at the top's middle, 1 mm proud (the copy's own turn and scale undone)");
+        // fit on a wide bar: the height limits it
+        EmbossShape s2 = b3d_door::svg_shape(BAR, "/tmp/bar.svg");
+        const auto f = b3d_door::emboss_on(s2, 1.0, true, h, Vec3d(0, 1, 0), std::nullopt, Vec2d(12, 3), o->instances[0]->get_matrix());
+        CHECK(near(f.width, 6) && near(f.height, 3), "fit 12 x 3 on a 2:1 bar: 6 x 3 (the height decides)");
+    }
+    {
+        // a second copy 40 mm along x: the brush at its top touches it there
+        Model m; ModelObject *o = cube(m);
+        o->add_instance()->set_offset(Vec3d(40, 0, 0));
+        const b3d_door::BrushHit far = b3d_door::brush_hit(*o, 1, Vec3d(50, 10, 20));
+        CHECK(far.volume == 0 && far.dist < 1e-3, "the brush on copy 1 meets copy 1's top where it is");
+        CHECK(b3d_door::brush_hit(*o, 0, Vec3d(50, 10, 20)).dist > 20, "the same point is 30 mm off copy 0");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        auto refused = [&](const char *list, const char *words) {
+            int d = 0;
+            try { b3d_door::cut_connectors(*o, 0, Vec3d(10, 10, 10), Vec3d(0, 0, 1), nlohmann::json::parse(list), d); }
+            catch (const std::exception &e) { return std::string(e.what()).find(words) != std::string::npos; }
+            return false;
+        };
+        CHECK(refused(R"([{ "at": [8, 10], "size": 4 }, { "at": [11, 10], "size": 4 }])", "overlap"), "two 4 mm connectors 3 mm apart overlap (each one's radius counts)");
+        CHECK(!refused(R"([{ "at": [6, 10], "size": 4 }, { "at": [11, 10], "size": 4 }])", "overlap"), "5 mm apart they do not");
+        int d = 0;
+        const CutConnectors pins = b3d_door::cut_connectors(*o, 0, Vec3d(10, 10, 10), Vec3d(0, 0, 1), nlohmann::json::parse(R"([{ "at": [10, 10], "type": "dowel", "depth": 3 }])"), d);
+        CHECK(d == 1 && near(pins[0].height, 6, 1e-6) && near(pins[0].pos.z(), 10, 1e-6), "a 3 mm dowel is a 6 mm pin across the cut (the tool doubles a prism dowel)");
+        const CutConnectors plug = b3d_door::cut_connectors(*o, 0, Vec3d(10, 10, 10), Vec3d(0, 0, 1), nlohmann::json::parse(R"([{ "at": [10, 10], "depth": 3 }])"), d);
+        CHECK(near(plug[0].height, 3, 1e-6) && near(plug[0].pos.z(), 11.5, 1e-6), "a 3 mm plug sits on the upper side, its middle 1.5 mm above the cut");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        auto pieces = door_cut(*o, 10, nlohmann::json::array(), b3d_door::cut_boxes(nlohmann::json{{"keep", "upper"}}));
+        CHECK(pieces.size() == 1 && near(pieces[0].height, 10), "keep upper: one piece, the 10 mm upper half");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        auto pieces = door_cut(*o, 6, nlohmann::json::array(), b3d_door::cut_boxes(nlohmann::json{{"keep", "lower"}}));
+        CHECK(pieces.size() == 1 && near(pieces[0].height, 6), "keep lower at 6 mm: one piece, the 6 mm lower half");
+    }
     std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed ? 1 : 0;
 }

@@ -30,8 +30,8 @@ test('the file_bytes row is in the door\'s table, asked as the plate card asks',
   assert.match(CPP, /\{"file_bytes", "[^"]+",\s*"file\? [^"]*from\? [^"]*size\? [^"]*"/);
   // the answer the card reads, in the line's own words (claude-line.js fileBytes: { from, bytes, length })
   assert.match(fn('json file_bytes(const json &args)'), /\{"from", from\}, \{"bytes", base64\(part.data\(\), part.size\(\)\)\}, \{"length", length\}/);
-  // only printer files kept under /tmp/door, as the line allows
-  assert.match(fn('json file_bytes(const json &args)'), /\/tmp\/door\/\[A-Za-z0-9_.-\]\+\\\\.gcode\\\\.3mf/);
+  // which file is read: file_to_read, run below
+  assert.match(fn('json file_bytes(const json &args)'), /file_to_read\(file, from, boost::filesystem::exists\(PLATE_FILE\), fresh\);\s*if \(fresh\) export_plate\(file\);/);
 });
 
 test('the door\'s own base64 and read_part hand over the whole file, piece by piece, byte for byte', () => {
@@ -42,11 +42,21 @@ test('the door\'s own base64 and read_part hand over the whole file, piece by pi
     fs.writeFileSync(src, `#include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <regex>
+#include <stdexcept>
 #include <string>
 #include <vector>
+const char *const PLATE_FILE = "/tmp/door/plate.gcode.3mf";
 ${fn('std::string base64(const unsigned char *p, size_t n)')}
+${fn('std::string file_to_read(const std::string &asked, long long from, bool plate_file_there, bool &fresh)')}
 ${fn('std::vector<unsigned char> read_part(const std::string &file, long long from, long long size, long long &length)')}
 int main(int argc, char **argv) {
+  if (std::string(argv[1]) == "which") {   // which <asked|-> <from> <there 0|1>: the file read and whether it is written fresh first
+    bool fresh = false;
+    try { const std::string f = file_to_read(argv[2] == std::string("-") ? "" : argv[2], std::stoll(argv[3]), argv[4][0] == '1', fresh); std::printf("%s %d\\n", f.c_str(), int(fresh)); }
+    catch (const std::exception &e) { std::printf("refused %s\\n", e.what()); }
+    return 0;
+  }
   long long length = 0;
   const std::vector<unsigned char> part = read_part(argv[1], std::stoll(argv[2]), std::stoll(argv[3]), length);
   std::printf("%lld %s\\n", length, base64(part.data(), part.size()).c_str());
@@ -71,6 +81,14 @@ int main(int argc, char **argv) {
       assert.equal(length, size);
       assert.ok(Buffer.concat(pieces).equals(bytes), `${size} bytes come back whole`);
     }
+    // which file: the plate's own, written fresh when a read starts (or it is not there yet); a kept one; nothing else
+    const which = (...a) => execFileSync(bin, ['which', ...a]).toString().trim();
+    assert.equal(which('-', '0', '1'), '/tmp/door/plate.gcode.3mf 1', 'a read of the plate from 0: its file written fresh first');
+    assert.equal(which('-', '600000', '1'), '/tmp/door/plate.gcode.3mf 0', 'its next pieces: the same file, not written again');
+    assert.equal(which('-', '600000', '0'), '/tmp/door/plate.gcode.3mf 1', 'not there yet: written first');
+    assert.equal(which('/tmp/door/look-a.gcode.3mf', '0', '0'), '/tmp/door/look-a.gcode.3mf 0', 'a kept plate file, read as it is');
+    assert.equal(which('/etc/passwd', '0', '1'), 'refused Only a plate file this tab kept can be read.');
+    assert.equal(which('/tmp/door/../x.gcode.3mf', '0', '1'), 'refused Only a plate file this tab kept can be read.');
     // a file that is gone: length -1, which file_bytes says in words
     const gone = execFileSync(bin, [path.join(dir, 'none.gcode.3mf'), '0', '10']).toString().trim();
     assert.equal(gone, '-1');
