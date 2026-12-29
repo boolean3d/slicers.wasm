@@ -65,8 +65,10 @@
 #endif
 #include <cfloat>
 #include <cmath>
+#include <fstream>
 #include <functional>
 #include <map>
+#include <regex>
 #include <set>
 
 using json = nlohmann::json;
@@ -1144,6 +1146,79 @@ void picture(const std::string &id)
     MAIN_THREAD_EM_ASM({ B3DDoor.picture(UTF8ToString($0), $1, $2, $3 >>> 0); }, id.c_str(), data.width, data.height, data.pixels.data());
 }
 
+// ---- the sliced plate's printer file: written (export), and handed to the page in parts (file_bytes) -------------
+
+const char *const PLATE_FILE = "/tmp/door/plate.gcode.3mf";
+
+/** The sliced plate as the printer file, as the program writes it for a printer (a .gcode.3mf: the plate's G-code, picture, settings). */
+json export_plate(const std::string &to)
+{
+    Plater &p = plater();
+    PartPlate *plate = p.get_partplate_list().get_curr_plate();
+    if (!plate || !plate->is_slice_result_valid()) throw DoorError("this plate is not sliced (or changed since): slice first");
+    const int idx = p.get_partplate_list().get_curr_plate_index();
+    const boost::filesystem::path path(to);
+    boost::system::error_code ec;
+    boost::filesystem::create_directories(path.parent_path(), ec);
+    boost::filesystem::remove(path, ec);
+    const SaveStrategy strategy = SaveStrategy::Silence | SaveStrategy::SkipModel | SaveStrategy::WithGcode | SaveStrategy::SkipAuxiliary;
+    if (p.export_3mf(path, strategy, idx) < 0 || !boost::filesystem::exists(path)) throw DoorError("the program could not write the sliced file");
+    return json{{"path", path.string()}, {"bytes", boost::filesystem::file_size(path)}, {"plate", idx + 1}};
+}
+
+std::string base64(const unsigned char *p, size_t n)
+{
+    static const char *const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((n + 2) / 3 * 4);
+    for (size_t i = 0; i < n; i += 3) {
+        const unsigned v = unsigned(p[i]) << 16 | (i + 1 < n ? unsigned(p[i + 1]) << 8 : 0u) | (i + 2 < n ? unsigned(p[i + 2]) : 0u);
+        out += abc[v >> 18 & 63];
+        out += abc[v >> 12 & 63];
+        out += i + 1 < n ? abc[v >> 6 & 63] : '=';
+        out += i + 2 < n ? abc[v & 63] : '=';
+    }
+    return out;
+}
+
+/** size bytes of a file from byte from (fewer at its end); length: the whole file's, -1 when it cannot be read. */
+std::vector<unsigned char> read_part(const std::string &file, long long from, long long size, long long &length)
+{
+    std::ifstream f(file, std::ios::binary);
+    if (!f) { length = -1; return {}; }
+    f.seekg(0, std::ios::end);
+    length = (long long) f.tellg();
+    std::vector<unsigned char> part(size_t(std::max<long long>(0, std::min(size, length - from))));
+    if (!part.empty()) {
+        f.seekg(from);
+        f.read(reinterpret_cast<char *>(part.data()), std::streamsize(part.size()));
+        part.resize(size_t(f.gcount()));
+    }
+    return part;
+}
+
+/**
+ * A part of a printer file, as the Boolean3d plate card reads it (cadterminal server/claude-connector/plates.js
+ * readTabFile: { file, from, size } -> { from, bytes: base64, length }, the same answer as claude-line.js file_bytes).
+ * Only a printer file the door or the page kept under /tmp/door, never another file of the program.
+ */
+json file_bytes(const json &args)
+{
+    std::string file = args.value("file", std::string());
+    const long long from = std::max<long long>(0, args.value("from", 0LL));
+    long long size = args.value("size", 0LL);
+    size = size <= 0 ? 600000 : std::min<long long>(size, 600000);
+    if (file.empty()) {
+        file = PLATE_FILE;
+        if (from == 0 || !boost::filesystem::exists(file)) export_plate(file); // a read of the plate starts from its slice as it is now
+    } else if (!std::regex_match(file, std::regex("/tmp/door/[A-Za-z0-9_.-]+\\.gcode\\.3mf")))
+        throw DoorError("Only a plate file this tab kept can be read.");
+    long long length = 0;
+    const std::vector<unsigned char> part = read_part(file, from, size, length);
+    if (length < 0) throw DoorError("The sliced file of that plate is no longer in the slicer tab.");
+    return json{{"file", file}, {"from", from}, {"bytes", base64(part.data(), part.size())}, {"length", length}};
+}
+
 std::vector<wxDialog *> open_boxes();
 json boxes();
 json press(const json &args);
@@ -1265,17 +1340,9 @@ const std::vector<Action> &actions()
          "by? (part, layer)", false, 0, [](auto &, auto &a) { return results(a); }},
         {"picture", "the plate's picture, as the program draws it for the printer screen", "", false, 0, [](auto &id, auto &) { picture(id); return json{{"later", true}}; }},
         {"export", "the sliced plate as the printer file, into the program's files (for the page's own send step)", "path?", false, 0, [](auto &, auto &a) {
-             Plater &p = plater();
-             PartPlate *plate = p.get_partplate_list().get_curr_plate();
-             if (!plate || !plate->is_slice_result_valid()) throw DoorError("this plate is not sliced (or changed since): slice first");
-             const int idx = p.get_partplate_list().get_curr_plate_index();
-             const boost::filesystem::path path(a.value("path", "/tmp/door/plate.gcode.3mf"));
-             boost::system::error_code ec;
-             boost::filesystem::create_directories(path.parent_path(), ec);
-             boost::filesystem::remove(path, ec);
-             const SaveStrategy strategy = SaveStrategy::Silence | SaveStrategy::SkipModel | SaveStrategy::WithGcode | SaveStrategy::SkipAuxiliary;
-             if (p.export_3mf(path, strategy, idx) < 0 || !boost::filesystem::exists(path)) throw DoorError("the program could not write the sliced file");
-             return json{{"path", path.string()}, {"bytes", boost::filesystem::file_size(path)}, {"plate", idx + 1}}; }},
+             return export_plate(a.value("path", std::string(PLATE_FILE))); }},
+        {"file_bytes", "a part of the sliced plate's printer file (.gcode.3mf), as base64, for the page to draw its toolpaths; left out, file is this plate's, written fresh when a read starts at 0",
+         "file? (a /tmp/door/<name>.gcode.3mf kept by export) | from? (byte, 0) | size? (bytes, at most 600000)", false, 0, [](auto &, auto &a) { return file_bytes(a); }},
         {"boxes", "the boxes (dialogs) open on screen: title, words, buttons", "", false, 0, [](auto &, auto &) { return boxes(); }},
         {"press", "press a button of an open box, as the person would", "button", false, 0, [](auto &, auto &a) { return press(a); }},
         {"close", "close an open box by its X", "title?", false, 0, [](auto &, auto &a) { return close_box(a); }},
