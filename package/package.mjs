@@ -33,7 +33,7 @@ import { licenceText, noticesText, sourceText } from './program-sources.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Our scripts on every program page, in the order the page loads them (before the program's own script): each is a file of
 // this folder, kept in the program's data file as a start file and loaded by index.html.
-export const PAGE_SCRIPTS = ['claude-line.js', 'credit.js', 'home-folder-sync.js', 'project-folder.js', 'boolean3d-folder.js', 'open-part-from-link.js', 'hand-over.js',
+export const PAGE_SCRIPTS = ['slicer-cache-page.js', 'claude-line.js', 'credit.js', 'home-folder-sync.js', 'project-folder.js', 'boolean3d-folder.js', 'open-part-from-link.js', 'hand-over.js',
   'home-bar.js', 'print-anywhere.js', 'count-slices.js', 'video-in-place.js'];
 
 /** The forwarding page's note of where this tab came from (home-bar.js reads it; sessionStorage is this tab's only). */
@@ -105,9 +105,6 @@ async function main() {
   fs.writeFileSync(pageFile, '');
   add('index.html', pageFile, NEVER);
   for (const name of PAGE_SCRIPTS) add(name, path.join(HERE, name));
-  // The loading screen's backdrop (credit.js): a small blurred picture of this program's window, when there is one.
-  const backdrop = path.join(HERE, 'backdrops', a.app + '.webp');
-  if (fs.existsSync(backdrop)) add('backdrop.webp', backdrop);
   add(PROGRAM + '.wasm', path.join(src, PROGRAM + '.wasm'));
   // The web view's service worker must revalidate (a browser keeps an installed worker otherwise). It is served from
   // the app folder, not the version folder: the port registers it beside the page with scope "./", which in a version
@@ -158,7 +155,7 @@ async function main() {
     anycubic: 'Anycubic Slicer Next', creality: 'Creality Print' }[a.app];
   add('app.webmanifest', stageFile('app.webmanifest', JSON.stringify({
     name: NAME + ' (browser copy, unofficial)', short_name: NAME, description: NAME + ' running in a browser tab. Not made or endorsed by its maker.',
-    start_url: './', scope: './', display: 'standalone', background_color: '#1f2124', theme_color: '#26282b',
+    start_url: './', scope: './', display: 'standalone', background_color: '#0f1114', theme_color: '#26282b',
     icons: [{ src: 'app-icon-192.png', sizes: '192x192', type: 'image/png' }, { src: 'app-icon-512.png', sizes: '512x512', type: 'image/png' }],
   }, null, 1)), HOUR, true);
   add('app-icon-192.png', path.join(HERE, 'app-icons', 'icon-192.png'), HOUR, true);
@@ -249,8 +246,7 @@ async function main() {
     }
   }));
   const data = files.find(f => f.rel === PROGRAM + '.data');
-  const page = { app: a.app, program: PROGRAM, version: a.version, source: 'SOURCE.txt', dataRaw: data.raw, dataSent: data.stored,
-    ...(fs.existsSync(backdrop) ? { backdrop: 'backdrop.webp' } : {}) };
+  const page = { app: a.app, program: PROGRAM, version: a.version, source: 'SOURCE.txt', dataRaw: data.raw, dataSent: data.stored };
   if (fileList) {
     // The whole install, as unpacked and as sent: the install screen counts unpacked bytes and shows the sent size.
     const inst = files.filter(f => (!f.top || f.rel.startsWith('resources/')) && !f.rel.startsWith('top/') && !['index.html', 'files.js'].includes(f.rel));
@@ -261,9 +257,7 @@ async function main() {
   // With an install (install-and-lazy-load.js) the page does not load the program's script itself: install-and-lazy-load.js does, once the program is in the browser.
   const pageHtml = fileList ? html.replace(tag + '</script>', inject) : html.replace(tag, inject + tag);
   if (pageHtml.split('</head>').length !== 2) throw new Error(PROGRAM + '.html: no single "</head>"');
-  // The backdrop is asked for with the page's first bytes, ahead of the program's script and data, so it paints at once.
-  const PRELOAD = page.backdrop ? '<link rel=preload as=image href=backdrop.webp fetchpriority=high>' : '';
-  fs.writeFileSync(pageFile, pageHtml.replace('</head>', ICON + '<link rel=manifest href=../app.webmanifest>' + PRELOAD + '</head>'));
+  fs.writeFileSync(pageFile, pageHtml.replace('</head>', ICON + '<link rel=manifest href=../app.webmanifest></head>'));
   for (const f of files) {
     if (f.stored !== undefined) continue;
     const to = f.to;
@@ -289,7 +283,7 @@ async function main() {
   fs.rmSync(stage, { recursive: true, force: true });
 
   const sum = (pick) => files.filter(pick).reduce((s, f) => s + f.stored, 0);
-  const first = sum(f => ['index.html', ...PAGE_SCRIPTS, 'backdrop.webp', 'files.js', 'install-and-lazy-load.js', PROGRAM + '.js', PROGRAM + '.wasm', PROGRAM + '.data',
+  const first = sum(f => ['index.html', ...PAGE_SCRIPTS, 'files.js', 'install-and-lazy-load.js', PROGRAM + '.js', PROGRAM + '.wasm', PROGRAM + '.data',
     'wxwebview-sw.js'].includes(f.rel));
   console.log(`${a.app} ${a.version}: ${files.length} files, ${(sum(() => true) / 1e6).toFixed(1)} MB stored, `
     + `first visit ${(first / 1e6).toFixed(1)} MB (raw ${(files.filter(f => !f.rel.startsWith('resources/')).reduce((s, f) => s + f.raw, 0) / 1e6).toFixed(1)} MB)`);

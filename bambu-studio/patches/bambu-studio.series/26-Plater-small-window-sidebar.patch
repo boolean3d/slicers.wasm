@@ -1,0 +1,173 @@
+diff --git a/src/slic3r/GUI/Plater.cpp b/src/slic3r/GUI/Plater.cpp
+index 3e15b12..d8d14aa 100644
+--- a/src/slic3r/GUI/Plater.cpp
++++ b/src/slic3r/GUI/Plater.cpp
+@@ -10452,6 +10452,19 @@ public:
+     virtual wxAuiFloatingFrame *CreateFloatingFrame(wxWindow *parent, const wxAuiPaneInfo &p) override {
+         return new FloatFrame(parent, this, p);
+     }
++#ifdef __WXWASM__
++    // (b3d small window) the left dock's width as wxAUI keeps it between layouts (a dock's size outlives its pane's
++    // best size once made); -1 when there is no left dock (the sidebar hidden)
++    int b3d_left_dock_width() const {
++        for (size_t i = 0; i < m_docks.GetCount(); ++i)
++            if (m_docks[i].dock_direction == wxAUI_DOCK_LEFT && m_docks[i].size > 0) return m_docks[i].size;
++        return -1;
++    }
++    void b3d_set_left_dock_width(int w) {
++        for (size_t i = 0; i < m_docks.GetCount(); ++i)
++            if (m_docks[i].dock_direction == wxAUI_DOCK_LEFT) m_docks[i].size = w;
++    }
++#endif
+ };
+ 
+ // Plater / private
+@@ -10473,6 +10486,19 @@ public:
+     } sidebar_layout;
+     // Snapshot of sidebar_layout.is_collapsed captured the moment the user
+     std::optional<bool> m_pre_assemble_sidebar_collapsed;
++#ifdef __WXWASM__
++    // (b3d small window) A browser tab can be smaller than the desktop's smallest window (GUI_App::get_min_size,
++    // 1000 x 600), where the 42 em sidebar would take most of the width (or all of it). Below that width the sidebar
++    // narrows so the 3D view keeps 60 % of the width, down to the sidebar's own minimum (Sidebar::min_width, the
++    // narrowest the sash drags to); narrower than that, it collapses to the toggle, as Bambu's own collapse. The
++    // person's width and choice come back when the window grows again, and only theirs is saved.
++    bool b3d_small{false};          // the window is below the desktop's smallest
++    int  b3d_person_w{-1};          // the left dock's width before it was narrowed
++    bool b3d_auto_collapsed{false}; // collapsed here, not by the person
++    bool b3d_person_opened{false};  // the person opened it again while too narrow: theirs to close
++    bool b3d_fitting{false};        // the collapse below is ours
++    void b3d_fit_sidebar_to_window();
++#endif
+     MainFrame *main_frame;
+ 
+     MenuFactory menus;
+@@ -11448,6 +11474,10 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
+         // Hide sidebar initially, will re-show it after initialization when we got proper window size
+         //sidebar.Hide();
+         m_aui_mgr.Update();
++#ifdef __WXWASM__
++        // (b3d small window) after wxAUI has laid out for the new size
++        q->Bind(wxEVT_SIZE, [this](wxSizeEvent &e) { e.Skip(); this->q->CallAfter([this]() { b3d_fit_sidebar_to_window(); }); });
++#endif
+     }
+ 
+     menus.init(main_frame);
+@@ -12072,6 +12102,9 @@ void Plater::priv::enable_sidebar(bool enabled)
+ 
+     sidebar_layout.is_enabled = enabled;
+     update_sidebar();
++#ifdef __WXWASM__
++    if (enabled) q->CallAfter([this]() { b3d_fit_sidebar_to_window(); }); // (b3d small window) the 3D view shown again
++#endif
+ }
+ 
+ void Plater::priv::collapse_sidebar(bool collapse)
+@@ -12095,9 +12128,68 @@ void Plater::priv::collapse_sidebar(bool collapse)
+     // The icon depends on the collapsed state, so the sprite must be regenerated.
+     collapse_toolbar.set_icon_dirty();
+ 
++#ifdef __WXWASM__
++    // (b3d small window) the person's own toggle while the window is small: their choice stands until it grows
++    if (!b3d_fitting && b3d_small) {
++        b3d_auto_collapsed = false;
++        b3d_person_opened  = !collapse;
++    }
++#endif
+     update_sidebar();
+ }
+ 
++#ifdef __WXWASM__
++void Plater::priv::b3d_fit_sidebar_to_window()
++{
++    auto &pane = m_aui_mgr.GetPane(sidebar);
++    // only on the 3D view and preview as they are on screen: a hidden or half-made Plater's size says nothing
++    if (!pane.IsOk() || !sidebar_layout.is_enabled || pane.IsFloating() || q->m_only_gcode || !q->IsShown()) return;
++    const int W = q->GetClientSize().GetWidth();
++    if (W <= 0 || main_frame == nullptr) return;
++    // the window (the tab) against the desktop's smallest window; the Plater can be a few pixels narrower
++    const bool small = main_frame->GetClientSize().GetWidth() < wxGetApp().get_min_size().GetWidth();
++    if (!small && !b3d_small) return; // the desktop's sizes: nothing changes
++    b3d_fitting = true;
++    if (!small) {
++        // grown back: the person's width, and the sidebar open again if it was closed here
++        if (b3d_auto_collapsed && sidebar_layout.is_collapsed) collapse_sidebar(false);
++        if (b3d_person_w > 0) {
++            pane.BestSize(b3d_person_w, pane.best_size.GetHeight());
++            m_aui_mgr.b3d_set_left_dock_width(b3d_person_w);
++            m_aui_mgr.Update();
++        }
++        b3d_small = b3d_auto_collapsed = b3d_person_opened = false;
++        b3d_person_w = -1;
++        b3d_fitting  = false;
++        return;
++    }
++    if (!b3d_small) {
++        b3d_small = true;
++        const int w = m_aui_mgr.b3d_left_dock_width();
++        b3d_person_w = w > 0 ? w : pane.best_size.GetWidth();
++    }
++    const int most  = W * 2 / 5;           // the 3D view keeps 60 % of the width
++    const int least = sidebar->min_width(); // the narrowest the sidebar works at (its sash's limit)
++    if (most >= least) {
++        b3d_person_opened = false;
++        if (b3d_auto_collapsed && sidebar_layout.is_collapsed) collapse_sidebar(false);
++        b3d_auto_collapsed = false;
++        if (!sidebar_layout.is_collapsed) {
++            const int w = std::min(b3d_person_w, most);
++            if (m_aui_mgr.b3d_left_dock_width() != w) {
++                pane.BestSize(w, pane.best_size.GetHeight());
++                m_aui_mgr.b3d_set_left_dock_width(w);
++                m_aui_mgr.Update();
++            }
++        }
++    } else if (!sidebar_layout.is_collapsed && !b3d_person_opened) {
++        collapse_sidebar(true);
++        b3d_auto_collapsed = true;
++    }
++    b3d_fitting = false;
++}
++#endif
++
+ void Plater::priv::update_sidebar(bool force_update)
+ {
+     auto &sidebar = m_aui_mgr.GetPane(this->sidebar);
+@@ -12142,6 +12234,12 @@ void Plater::priv::reset_window_layout(int width)
+     apply_sidebar_min_size();
+     sidebar_layout.is_collapsed = false;
+     update_sidebar(true);
++#ifdef __WXWASM__
++    // (b3d small window) the reset layout is the person's from here; fitted again if the window is small
++    b3d_small = b3d_auto_collapsed = b3d_person_opened = false;
++    b3d_person_w = -1;
++    b3d_fit_sidebar_to_window();
++#endif
+ }
+ 
+ void Plater::priv::apply_sidebar_min_size()
+@@ -15079,7 +15177,25 @@ void Plater::priv::reset(bool apply_presets_change)
+         // Reset show state
+         auto &sidebar = m_aui_mgr.GetPane(this->sidebar);
+         if (!sidebar_layout.is_collapsed && !sidebar.IsShown()) { sidebar.Show(); }
++#ifdef __WXWASM__
++        // (b3d small window) a small window's narrowing or collapse is not the person's: save their width and state
++        const int    b3d_now_w  = m_aui_mgr.b3d_left_dock_width();
++        const wxSize b3d_now_b  = sidebar.best_size;
++        bool         b3d_rehide = false;
++        if (b3d_small && b3d_person_w > 0) {
++            sidebar.BestSize(b3d_person_w, b3d_now_b.GetHeight());
++            if (b3d_now_w > 0) m_aui_mgr.b3d_set_left_dock_width(b3d_person_w);
++        }
++        if (b3d_small && b3d_auto_collapsed && !sidebar.IsShown()) { sidebar.Show(); b3d_rehide = true; }
++#endif
+         auto layout = m_aui_mgr.SavePerspective();
++#ifdef __WXWASM__
++        if (b3d_small) {
++            sidebar.BestSize(b3d_now_b);
++            if (b3d_now_w > 0) m_aui_mgr.b3d_set_left_dock_width(b3d_now_w);
++            if (b3d_rehide) sidebar.Hide();
++        }
++#endif
+         wxGetApp().app_config->set("window_layout", layout.utf8_string());
+     }
+ }

@@ -46,6 +46,13 @@ for (const lazy of [false, true]) {
     assert.equal(m['orca/wxwebview-sw.js'].cache, 'no-cache, no-transform');
     assert.ok(!m['orca/9.9-t/wxwebview-sw.js'], 'no worker left in the version folder');
     assert.ok(m['orca/resources/web/guide/21/index.html']);
+    // Kept for good (immutable) only where the address changes with the build: a version folder. What is shared by every
+    // version (the pointer, the worker, resources/, the app manifest) is replaced in place, so it never says immutable:
+    // the browser's copy (slicer-cache-service-worker.js) and the HTTP cache would keep the old bytes.
+    for (const [k, o] of Object.entries(m)) if (/immutable/.test(o.cache)) assert.match(k, /^orca\/9\.9-t\//, k);
+    // The loading screen is the plain ground (credit.js): no picture is packaged or preloaded.
+    assert.ok(!Object.keys(m).some(k => /backdrop/.test(k)));
+    assert.ok(m['orca/9.9-t/slicer-cache-page.js'], 'the start page\'s wait for the worker');
     // An object's stored bytes are brotli when its manifest entry says so.
     const read = key => { const b = fs.readFileSync(path.join(out, key)); return String(m[key].encoding === 'br' ? zlib.brotliDecompressSync(b) : b); };
     // The wizard's printer pictures, which only the program's data file holds, are host files where the wizard asks for them.

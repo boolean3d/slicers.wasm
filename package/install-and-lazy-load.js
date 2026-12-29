@@ -425,9 +425,16 @@
     } catch (e) { return ''; }
   }
 
-  // Install, then start the program (its script, which the page does not load itself).
+  // Install, then start the program (its script, which the page does not load itself). On a first visit the app folder's
+  // service worker is put in charge of the page first (slicer-cache-page.js, at most 4 s): the program's own downloads
+  // (its script, its .wasm, its start data) then go through it and are kept in the browser's copy as they arrive, so the
+  // background install does not download them again and the next visit reads them from the copy even when this visit
+  // ended before the install did.
   var copy = install();
-  copy.then(function (c) {
+  var worker = window.B3DSlicerCacheReady ? window.B3DSlicerCacheReady('../wxwebview-sw.js') : Promise.resolve(false);
+  var t0w = performance.now();
+  worker.then(function (on) { stats.worker = { on: on, ms: Math.round(performance.now() - t0w) }; });
+  Promise.all([copy, worker]).then(function (both) { return both[0]; }).then(function (c) {
     window.SLICER_INSTALLED = !!c;
     screen(1, 'Starting ' + NAME + '…');
     var s = document.createElement('script');

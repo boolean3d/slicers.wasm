@@ -60,7 +60,31 @@ test('the corner over a program holds a house to Home and no workspace links, an
   for (const w of ['Design', 'Electronics', 'Make', 'Boolean3d']) assert.ok(!words.includes(w), `no "${w}" in the corner`);
   const tools = p.all().filter((n) => n.tagName === 'BUTTON').map((n) => n.getAttribute('data-testid'));
   assert.ok(tools.includes('b3d-bar-fullscreen'), 'one press to full screen');
-  assert.ok(tools.includes('b3d-bar-install'), 'install, shown when the browser offers it');
+  assert.ok(!tools.includes('b3d-bar-install'), 'Bambu Studio: Install as an app is in its Help menu, not the corner (his walk 12-16)');
+  assert.equal(typeof p.window.B3D_INSTALL, 'function', 'what the Help menu item calls');
+});
+
+test('OrcaSlicer: Install as an app is in its Help menu too, not the corner', () => {
+  const p = page('https://slicers.boolean3d.com/orca/2.3.2-oto35/?hub=https%3A%2F%2Fboolean3d.com%2F');
+  vm.runInNewContext(fs.readFileSync(HERE + 'home-bar.js', 'utf8'), p.window);
+  const tools = p.all().filter((n) => n.tagName === 'BUTTON').map((n) => n.getAttribute('data-testid'));
+  assert.ok(!tools.includes('b3d-bar-install'));
+});
+
+test('a program whose Help menu has no Install item yet keeps the corner button, shown when the browser offers it', () => {
+  const p = page('https://slicers.boolean3d.com/prusa/2.9.6-34/?hub=https%3A%2F%2Fboolean3d.com%2F');
+  vm.runInNewContext(fs.readFileSync(HERE + 'home-bar.js', 'utf8'), p.window);
+  const tools = p.all().filter((n) => n.tagName === 'BUTTON').map((n) => n.getAttribute('data-testid'));
+  assert.ok(tools.includes('b3d-bar-install'));
+});
+
+test('Install as an app with nothing offered by the browser says why, in one line', () => {
+  const p = page('https://slicers.boolean3d.com/bambu/2.09.02.62-35/');
+  const said = [];
+  p.window.Module = { b3dNotice: (t) => said.push(t) };
+  vm.runInNewContext(fs.readFileSync(HERE + 'home-bar.js', 'utf8'), p.window);
+  assert.equal(p.window.B3D_INSTALL(), 'not offered');
+  assert.match(said[0], /does not offer to install/);
 });
 
 test('every program page loads the home row, under a name never cached before', () => {

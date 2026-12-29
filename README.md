@@ -83,7 +83,9 @@ bash build.sh bambu ~/slicers-work/bambu 24        # or: orca, prusa, snapmaker,
 
 The last argument is how many compile jobs to run at once; use the number of cores you have. The build ends with
 `built: <work dir>/bgui/bambustudio.html` (OrcaSlicer: `orcaslicer.html`; Snapmaker Orca `snapmakerorca.html`, Anycubic Slicer Next `anycubicslicer.html`, ElegooSlicer `elegooslicer.html`, Creality Print `crealityprint.html`; PrusaSlicer: `<work dir>/pgui/prusa/src/prusaslicer.html`). Run the same command
-again after a failure: it keeps what is already downloaded and built.
+again after a failure: it keeps what is already downloaded and built. Run it again after changing a patch: it rebuilds
+only what the change touches (for Bambu Studio's wxWidgets, a one-file wx change is minutes, not a rebuild of the program);
+`--only wx`, `--only bambu` or `--only link` after the jobs number skips the steps for what did not change.
 
 ## Host it yourself
 

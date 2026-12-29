@@ -1,105 +1,75 @@
-// The loading screen of a slicer served in a browser tab: who made the program, its licence, that this browser
-// copy is not theirs, where its source is, and how far the download (the install, install-and-lazy-load.js) has got. A card
-// over a blurred, darkened picture of the program's own window (backdrop.webp beside this script, ~2 KB, preloaded by the
-// page, so it is on screen at once while the program's hundreds of MB come down), no logo (neither the slicer maker's nor
-// the host's). The package puts this script after the page's Module set-up and before the program's script; it stays until
-// the slicer's main window fills the page, then fades into it.
+// The loading screen of a slicer served in a browser tab: a plain dark screen (the site's own ground), how far the
+// download (the install, install-and-lazy-load.js) has got, and at the foot, in small plain text, one line saying whose
+// program it is and that it runs in the browser, the line saying this browser copy is unofficial, and the links to its
+// source and licence. No panel, no picture, no logo (neither the slicer maker's nor the host's). The package puts this
+// script after the page's Module set-up and before the program's script; it stays until the slicer's main window fills
+// the page, then fades into it.
 (function () {
   var TEXT = {
-    bambu: {
-      name: 'Bambu Studio',
-      lines: ['Made by Bambu Lab. Based on PrusaSlicer by Prusa Research.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        'This browser copy is not made or endorsed by Bambu Lab.'],
-    },
-    orca: {
-      name: 'OrcaSlicer',
-      lines: ['Made by SoftFever and the OrcaSlicer contributors. Based on Bambu Studio by Bambu Lab and PrusaSlicer by Prusa Research.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        'This browser copy is not made or endorsed by the OrcaSlicer team.'],
-    },
-    snapmaker: {
-      name: 'Snapmaker Orca',
-      lines: ['Made by Snapmaker. Based on OrcaSlicer by SoftFever and the OrcaSlicer contributors.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        'Unofficial build, not endorsed by Snapmaker.'],
-    },
-    prusa: {
-      name: 'PrusaSlicer',
-      lines: ['Made by Prusa Research. Based on Slic3r by Alessandro Ranellucci and the RepRap community.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        'This browser copy is not made or endorsed by Prusa Research.'],
-    },
-    elegoo: {
-      name: 'ElegooSlicer',
-      lines: ['Made by Elegoo. Based on OrcaSlicer by SoftFever and the OrcaSlicer contributors.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        'Unofficial build, not endorsed by Elegoo.'],
-    },
-    anycubic: {
-      name: 'Anycubic Slicer Next',
-      lines: ['Made by Anycubic. Based on OrcaSlicer by SoftFever and the OrcaSlicer contributors.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        'Unofficial build, not endorsed by Anycubic.'],
-    },
-    creality: {
-      name: 'Creality Print',
-      lines: ['Made by Creality. Based on OrcaSlicer by SoftFever, Bambu Studio by Bambu Lab and PrusaSlicer by Prusa Research.',
-        'Open source under the GNU AGPL-3.0. Running in your browser.',
-        "Creality's closed add-ons are not included.",
-        'Unofficial build, not endorsed by Creality.'],
-    },
+    bambu: { name: 'Bambu Studio', by: 'Bambu Studio by Bambu Lab, running in your browser.',
+      unofficial: 'Unofficial: not made or endorsed by Bambu Lab.' },
+    orca: { name: 'OrcaSlicer', by: 'OrcaSlicer by SoftFever and the OrcaSlicer contributors, running in your browser.',
+      unofficial: 'Unofficial: not made or endorsed by the OrcaSlicer team.' },
+    snapmaker: { name: 'Snapmaker Orca', by: 'Snapmaker Orca by Snapmaker, running in your browser.',
+      unofficial: 'Unofficial: not made or endorsed by Snapmaker.' },
+    prusa: { name: 'PrusaSlicer', by: 'PrusaSlicer by Prusa Research, running in your browser.',
+      unofficial: 'Unofficial: not made or endorsed by Prusa Research.' },
+    elegoo: { name: 'ElegooSlicer', by: 'ElegooSlicer by Elegoo, running in your browser.',
+      unofficial: 'Unofficial: not made or endorsed by Elegoo.' },
+    anycubic: { name: 'Anycubic Slicer Next', by: 'Anycubic Slicer Next by Anycubic, running in your browser.',
+      unofficial: 'Unofficial: not made or endorsed by Anycubic.' },
+    creality: { name: 'Creality Print', by: "Creality Print by Creality, running in your browser, without Creality's closed add-ons.",
+      unofficial: 'Unofficial: not made or endorsed by Creality.' },
   };
   var cfg = window.SLICER_PAGE || {};
   var t = TEXT[cfg.app];
   if (!t) return;
   document.title = t.name;
 
-  // The picture is packaged only when there is one for this program (package.mjs, backdrops/<app>.webp).
-  var back = cfg.backdrop ? 'url(' + cfg.backdrop + ') center/cover no-repeat,' : '';
+  // The site's dark ground and words (Boolean3d's Gallery theme: --gl-page, --gl-ink, --gl-ink-2, --gl-ink-3, --gl-line).
+  var GROUND = '#0f1114', INK = '#eef1f5', INK2 = '#a3aab4', INK3 = '#737b86', LINE = '#252a31';
+  document.documentElement.style.background = GROUND;   // before the screen is on the page, the page is already that colour
   var css = '#credit{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;'
-    + 'background:' + back + '#1d1f22;color:#e8e8e8;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:opacity .4s}'
+    + 'background:' + GROUND + ';color:' + INK + ';font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:opacity .4s}'
     + '#credit.gone{opacity:0;pointer-events:none}'
-    + '#credit .box{max-width:560px;margin:16px;padding:32px;background:rgba(30,32,36,.95);border:1px solid #464a50;'
-    + 'border-radius:16px;box-shadow:0 16px 48px rgba(0,0,0,.5)}'
-    + '#credit h1{font-size:28px;font-weight:600;margin:0 0 16px}'
-    + '#credit p{margin:0 0 6px;color:#c4c4c4}'
-    + '#credit .bar{height:4px;background:#3a3d41;border-radius:2px;margin:24px 0 8px;overflow:hidden}'
-    + '#credit .fill{height:100%;width:0;background:' + (t.accent || '#9aa0a6') + ';transition:width .2s}'
-    + '#credit .state{font-size:13px;color:#9aa0a6;min-height:20px}'
-    + '#credit .part{font-size:13px;color:#e8e8e8;min-height:20px}'
-    + '#credit .first{font-size:13px;color:#e8e8e8}'
-    + '#credit .links{margin-top:20px;font-size:13px}'
-    + '#credit a{color:#c4c4c4;margin-right:18px}'
+    + '#credit .load{width:360px;max-width:calc(100% - 32px);margin-bottom:64px}'
+    + '#credit .bar{height:2px;background:' + LINE + ';border-radius:1px;margin:0 0 12px;overflow:hidden}'
+    + '#credit .fill{height:100%;width:0;background:' + INK2 + ';transition:width .2s}'
+    + '#credit .state{color:' + INK + ';min-height:21px}'
+    + '#credit .first,#credit .part{font-size:13px;color:' + INK2 + '}'
+    + '#credit .about{position:absolute;left:16px;right:16px;bottom:20px;text-align:center;font-size:12px;color:' + INK3 + '}'
+    + '#credit .about p{margin:0 0 2px}'
+    + '#credit .about .by{color:' + INK2 + '}'
+    + '#credit .links{margin-top:6px}'
+    + '#credit a{color:' + INK3 + ';margin:0 8px}'
     + '#progress-container{display:none}';
   var style = document.createElement('style');
   style.textContent = css;
   document.head.appendChild(style);
 
-  var root = document.createElement('div');
+  var el = function (cls, tag) { var e = document.createElement(tag || 'div'); if (cls) e.className = cls; return e; };
+  var root = el('', 'div');
   root.id = 'credit';
-  var box = document.createElement('div');
-  box.className = 'box';
-  var h = document.createElement('h1');
-  h.textContent = t.name;
-  box.appendChild(h);
-  t.lines.forEach(function (s) { var p = document.createElement('p'); p.textContent = s; box.appendChild(p); });
-  var bar = document.createElement('div'); bar.className = 'bar';
-  var fill = document.createElement('div'); fill.className = 'fill'; bar.appendChild(fill);
-  var state = document.createElement('div'); state.className = 'state'; state.textContent = 'Downloading…';
-  // The part being opened (project-folder.js, ?part=): fetched while the program downloads and starts, said here.
-  var partLine = document.createElement('div'); partLine.className = 'part';
+  var load = el('load');
+  var bar = el('bar'), fill = el('fill');
+  bar.appendChild(fill);
+  var state = el('state'); state.textContent = 'Downloading…';
   // The first visit's own line (install-and-lazy-load.js, while the program downloads): this wait is the only one.
-  var firstLine = document.createElement('div'); firstLine.className = 'first';
-  box.appendChild(bar); box.appendChild(state); box.appendChild(firstLine); box.appendChild(partLine);
-  var links = document.createElement('div'); links.className = 'links';
+  var firstLine = el('first');
+  // The part being opened (project-folder.js, ?part=): fetched while the program downloads and starts, said here.
+  var partLine = el('part');
+  load.appendChild(bar); load.appendChild(state); load.appendChild(firstLine); load.appendChild(partLine);
+  // Whose program it is and that this copy is unofficial, plain words at the foot; its source and licence (AGPL-3.0 section 6).
+  var about = el('about');
+  [['by', t.by], ['unofficial', t.unofficial]].forEach(function (l) { var p = el(l[0], 'p'); p.textContent = l[1]; about.appendChild(p); });
+  var links = el('links');
   [['Source code of this browser copy', cfg.source], ['Licence', 'LICENSE.txt']].forEach(function (l) {
     if (!l[1]) return;
-    var a = document.createElement('a'); a.href = l[1]; a.textContent = l[0]; a.target = '_blank'; a.rel = 'noopener';
+    var a = el('', 'a'); a.href = l[1]; a.textContent = l[0]; a.target = '_blank'; a.rel = 'noopener';
     links.appendChild(a);
   });
-  box.appendChild(links);
-  root.appendChild(box);
+  about.appendChild(links);
+  root.appendChild(load); root.appendChild(about);
   (document.body || document.documentElement).appendChild(root);
 
   // Emscripten reports the data download as "Downloading data... (got/total)": got counts unpacked bytes, total is

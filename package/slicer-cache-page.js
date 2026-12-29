@@ -1,0 +1,22 @@
+/* The page half of the slicer's keep-it-in-the-browser layer: run on the slicer's start page before the program's files
+ * are asked for. Registers the app folder's service worker (wxwebview-sw.js + slicer-cache-service-worker.js) and waits
+ * (at most `wait` ms) until it answers this page, so the first visit's downloads of the program already go through it
+ * and are kept in the browser's copy; a later visit then reads them from there, whether or not the background install
+ * finished. Never stops the slicer: no service worker (a private window, an old browser) or a slow one = the network.
+ * The worker takes open pages at once (self.skipWaiting() on install, self.clients.claim() on activate).
+ *   B3DSlicerCacheReady('../wxwebview-sw.js').then(...)   // install-and-lazy-load.js, before the program's script
+ */
+(function (root) {
+  'use strict';
+  root.B3DSlicerCacheReady = function (swUrl, opts) {
+    var wait = (opts && opts.wait) || 4000;
+    var sw = root.navigator && root.navigator.serviceWorker;
+    if (!sw) return Promise.resolve(false);
+    if (sw.controller) return Promise.resolve(true);
+    return new Promise(function (done) {
+      var t = setTimeout(function () { done(false); }, wait);
+      sw.addEventListener('controllerchange', function () { clearTimeout(t); done(true); }, { once: true });
+      sw.register(swUrl).catch(function () { clearTimeout(t); done(false); });
+    });
+  };
+})(typeof self !== 'undefined' ? self : globalThis);

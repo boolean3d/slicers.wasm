@@ -22,3 +22,5 @@
 22-GCode-export-times.patch
 23-SeamPlacer-keep-unchanged.patch
 24-variant-string-set-once.patch
+25-browser-help-menu-about.patch
+26-Plater-small-window-sidebar.patch

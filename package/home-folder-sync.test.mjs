@@ -180,3 +180,28 @@ test('backup: lock.txt is never put back; owners of folders with no files left a
   assert.equal(p.back.some((x) => x.endsWith('lock.txt')), false);
   assert.deepEqual([...p.dropOwners], [F2]);
 });
+
+// slicer-polish-1216 (his walk 12-16): the X1C's slicer offered the H2S tab's unsaved plate; Restore made it the H2S.
+test('backup: a tab opened for a printer or a file offers nothing; the newest closed project stays for a plain open', () => {
+  const p = ctx.bk.plan({ ...files(F1, 100), ...files(F2, 200) }, { [F1]: 'a', [F2]: 'b' }, {}, { from: null, asked: true });
+  assert.equal(p.folder, null);
+  assert.deepEqual([...p.back], []);
+  assert.deepEqual([...p.dropOwners], [F1], 'the older one is let go, the newest kept');
+});
+
+test('backup: a reload offers this tab\'s own unsaved project, never another closed tab\'s newer one', () => {
+  const p = ctx.bk.plan({ ...files(F1, 100), ...files(F2, 200) }, { [F1]: 'mine', [F2]: 'other' }, {}, { from: 'mine', asked: true });
+  assert.equal(p.folder, F1);
+  assert.deepEqual([...p.dropOwners], [], 'the other tab\'s newer project stays for a plain open');
+});
+
+test('backup: a reload of a tab with nothing unsaved offers nothing', () => {
+  const p = ctx.bk.plan(files(F2, 200), { [F2]: 'other' }, {}, { from: 'mine', asked: false });
+  assert.equal(p.folder, null);
+});
+
+test('backup: a plain new tab (a bookmark) offers the newest closed project, as before', () => {
+  const p = ctx.bk.plan({ ...files(F1, 100), ...files(F2, 200) }, { [F1]: 'a', [F2]: 'b' }, {}, { from: null, asked: false });
+  assert.equal(p.folder, F2);
+  assert.deepEqual([...p.dropOwners], [F1]);
+});

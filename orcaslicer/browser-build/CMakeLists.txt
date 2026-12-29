@@ -231,6 +231,14 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/Widgets/WebView.cpp
 # Bambu's closed network plugin: no X-BBL-* client headers (name, version, device id, OS, language) on any request
 # (desktop puts them on all), no plugin address, no start-up plugin update (our LAN agent answers with a version).
 orca_gui_patch(libslic3r_gui slic3r/GUI/GUI_App.cpp
+    FIND "#include \"GUI_App.hpp\"
+"
+    REPLACE "#include \"GUI_App.hpp\"
+void b3d_door_started(); // b3d: script-door/script_door.cpp, the start-up is done (a tab asked for before is shown now)
+"
+    FIND "    BOOST_LOG_TRIVIAL(info) << \"finished post_init\";"
+    REPLACE "    BOOST_LOG_TRIVIAL(info) << \"finished post_init\";
+    ::b3d_door_started(); // b3d"
     FIND "    std::map<std::string, std::string> extra_headers;
     extra_headers.insert(std::make_pair(\"X-BBL-Client-Type\", \"slicer\"));"
     REPLACE "    std::map<std::string, std::string> extra_headers;
@@ -277,6 +285,12 @@ orca_gui_patch(libslic3r_gui slic3r/GUI/GUI_App.cpp
 target_sources(libslic3r_gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan_printer_agent.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan_printer_camera.cpp")
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan_printer_agent.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan_printer_camera.cpp"
     TARGET_DIRECTORY libslic3r_gui PROPERTIES COMPILE_DEFINITIONS B3D_LAN_AGENT_ORCA SKIP_PRECOMPILE_HEADERS ON)
+# The slicer door (script-door/: Bambu Studio's browser-build/script-door, the same file): a script or Claude works the
+# program as a person does, with its own functions (script_door.cpp says what it can do). B3D_ORCA: the few lines
+# where OrcaSlicer differs from Bambu Studio.
+target_sources(libslic3r_gui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/script-door/script_door.cpp")
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/script-door/script_door.cpp"
+    TARGET_DIRECTORY libslic3r_gui PROPERTIES COMPILE_DEFINITIONS B3D_ORCA SKIP_PRECOMPILE_HEADERS ON)
 # The printer camera: desktop Orca plays it through GStreamer (Linux, gstbambusrc.c) or BambuPlayer
 # (macOS); a tab has neither. The tab takes the macOS shape of wxMediaCtrl2 (a plain window; the header's __WXMAC__
 # branch, forced in ahead of every source so the unpatched header's guard skips it) and camera/wxMediaCtrl2_wasm.cpp
@@ -536,10 +550,10 @@ target_link_options(orca_app PRIVATE
     -sUSE_WEBGL2=1 -sMAX_WEBGL_VERSION=2 -sMIN_WEBGL_VERSION=2 -sFULL_ES3=1
     -sEXPORTED_RUNTIME_METHODS=HEAP8,HEAPU8,HEAP32,HEAPF32,HEAPF64,FS,stringToNewUTF8 -sFORCE_FILESYSTEM=1
     "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge-web.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-extras.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/presets-bundle-reader.js" "SHELL:--pre-js ${WX_SRC}/build/wasm/wx.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../wxwidgets-drawing/js/graphics-context.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/app-fonts.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/glew-context.js" "SHELL:--js-library ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/tab-cores.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/gl-no-context.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/net/net-worker.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/pthread-spares.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/start-up.js"
-    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan-printer-link.js" -Wl,--wrap=dlopen,--wrap=dlsym,--wrap=dlclose
-    "-sEXPORTED_FUNCTIONS=_main,_wxWasmInDropFiles,_b3d_lan_incoming,_b3d_lan_camera_frame,_b3d_lan_camera_size,_malloc,_free"
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan-printer-link.js" "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/script-door/script-door.js" -Wl,--wrap=dlopen,--wrap=dlsym,--wrap=dlclose
+    "-sEXPORTED_FUNCTIONS=_main,_wxWasmInDropFiles,_b3d_lan_incoming,_b3d_lan_camera_frame,_b3d_lan_camera_size,_b3d_door_call,_b3d_door_now,_malloc,_free"
     "SHELL:--shell-file ${WX_SRC}/build/wasm/template.html" ${_preload})
 # A changed --pre-js or page template relinks (CMake does not see them otherwise).
-set_property(TARGET orca_app APPEND PROPERTY LINK_DEPENDS "${WX_SRC}/build/wasm/wx.js" "${CMAKE_CURRENT_SOURCE_DIR}/../wxwidgets-drawing/js/graphics-context.js"
+set_property(TARGET orca_app APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/script-door/script-door.js" "${WX_SRC}/build/wasm/wx.js" "${CMAKE_CURRENT_SOURCE_DIR}/../wxwidgets-drawing/js/graphics-context.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/app-fonts.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/net/net-worker.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/glew-context.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/gl-no-context.js"
     "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/pthread-spares.js" "${CMAKE_CURRENT_SOURCE_DIR}/start-up.js" "${CMAKE_CURRENT_SOURCE_DIR}/printer-link/lan-printer-link.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/tab-cores.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-bridge-web.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/page-extras.js" "${CMAKE_CURRENT_SOURCE_DIR}/../shared/js/presets-bundle-reader.js" "${WX_SRC}/build/wasm/template.html")

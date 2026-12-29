@@ -1,6 +1,17 @@
 #!/bin/bash
 # Builds one slicer for the browser from this repository, from scratch:
-#   bash build.sh bambu|orca|prusa|snapmaker|anycubic|elegoo|creality <work dir> [jobs]
+#   bash build.sh bambu|orca|prusa|snapmaker|anycubic|elegoo|creality <work dir> [jobs] [--only wx|bambu|link]
+# Run again on the same work dir, it rebuilds only what changed (each tree is updated in place, file by file; the build
+# folders are kept; compiles go through ccache in <work dir>/ccache). --only skips the steps for what did not change,
+# on a work dir an earlier full run built:
+#   --only wx     only patches/wxwidgets.patch (or the port's wxwidgets-* folders) changed: wx, then the slicer
+#                 (the objects that include a changed wx header) and the final link
+#   --only bambu  only the slicer's own patches (or browser-build/) changed: no wx, no libraries; the slicer and the link
+#                 (any app: "bambu" means the slicer's source, whichever slicer it is)
+#   --only link   nothing compiled changed (page scripts, resources, presets): the final step only (the link runs on
+#                 every run, so resources and presets are always packed in)
+# RESUME, when set, is passed to the wx build: RESUME=0 builds Bambu Studio's wx from nothing (its build folder is kept
+# by default); for the apps whose wx script has RESUME, RESUME=1 keeps theirs (theirs start from nothing by default).
 # snapmaker, anycubic, elegoo and creality are printer makers' own OrcaSlicer forks (Snapmaker Orca, Anycubic Slicer Next,
 # ElegooSlicer, Creality Print): built as OrcaSlicer is, each from its own folder here; ElegooSlicer and Creality Print on wx 3.3.
 # Needs Docker, git, curl, unzip and about 40 GB free in <work dir>. Takes about an hour on 24 cores.
@@ -21,7 +32,14 @@
 # resources/ (out = /w/bgui; PrusaSlicer /w/pgui/prusa/src);
 # package/package.mjs then makes the files a web host serves.
 set -euo pipefail
+ONLY=; ARGS=()
+while [ $# -gt 0 ]; do case $1 in --only) [ $# -ge 2 ] || { echo "--only wx, bambu or link"; exit 2; }; ONLY=$2; shift 2 ;; --only=*) ONLY=${1#--only=}; shift ;; *) ARGS+=("$1"); shift ;; esac; done
+set -- "${ARGS[@]}"
+case $ONLY in ''|wx|bambu|link) ;; *) echo "--only wx, bambu or link"; exit 2 ;; esac
 APP=${1:?bambu, orca, prusa, snapmaker, anycubic, elegoo or creality}; W=$(mkdir -p "${2:?work dir}" && cd "$2" && pwd); JOBS=${3:-24}
+# step <name>: does this run do that step? (wx: the wx tree and library; src: the slicer's and engine's trees; libs: the
+# libraries built once; every run ends with the slicer's own build, which recompiles only what changed, and the link)
+step() { case $ONLY:$1 in :*|wx:wx|bambu:src) return 0 ;; *) return 1 ;; esac; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 WX_URL=https://github.com/SoftFever/Orca-deps-wxWidgets.git; WX_COMMIT=139e4f2; WX_DIR=owx
 # Orca's wx 3.3 port (branch v3.3.2): ElegooSlicer and Creality Print build on it
@@ -60,11 +78,25 @@ IMAGE=b3d-emsdk:6.0.10-$(sha256sum "$HERE/docker/Dockerfile" | cut -c1-12)
 cd "$W"
 docker image inspect $IMAGE > /dev/null 2>&1 || docker build -t $IMAGE "$HERE/docker"
 # BUILD_CAP: docker limits for a shared machine, e.g. BUILD_CAP="--memory=10g --memory-swap=10g --cpus=12"
-run() { docker run --rm ${BUILD_CAP:-} -e JOBS=$JOBS "$@" -v "$W":/w -w /w $IMAGE bash -c "$CMD" < /dev/null; }
+# Every compile goes through ccache (emcc's EM_COMPILER_WRAPPER: the build's own command lines stay as they were, so a
+# build folder made before keeps its objects), its cache in the work dir: a wx build folder started again, or a non-PCH
+# file whose header got a new time without new bytes, then costs cache reads instead of compiles. Files compiled with a
+# precompiled header (Bambu Studio's GUI, SLIC3R_PCH) are not cached by it (ccache would need -Xclang -fno-pch-timestamp,
+# a change of every command line); for those the saving is the kept build folder and the headers left untouched. The emscripten cache (system and
+# port libraries emcc makes on first use) lives in a docker volume per image, filled from the image the first time, at
+# the same path as in the image, so nothing compiled against it changes.
+CCACHE_ENV="-e EM_COMPILER_WRAPPER=ccache -e CCACHE_DIR=/w/ccache -e CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-10G}
+  -e CCACHE_SLOPPINESS=pch_defines,include_file_mtime,include_file_ctime"
+EMCACHE_VOL="-v ${IMAGE/:/-}-emcache:/emsdk/upstream/emscripten/cache"
+run() { docker run --rm ${BUILD_CAP:-} -e JOBS=$JOBS ${RESUME:+-e RESUME=$RESUME} $CCACHE_ENV $EMCACHE_VOL "$@" -v "$W":/w -w /w $IMAGE bash -c "$CMD" < /dev/null; }
+# --only works on what an earlier full run built
+if [ -n "$ONLY" ] && { [ ! -d "${OUT%%/*}" ] || [ ! -d $WX_DIR ] || [ ! -d $SRC_DIR ] || [ ! -f ow/deps-ok ]; }; then
+  echo "--only $ONLY: $W has no earlier full build of $APP (${OUT%%/*}, $WX_DIR, $SRC_DIR, ow/deps-ok); run without --only first" >&2; exit 2
+fi
 
 # Sources, at their pins, with this repository's changes.
 # stamp: what a tree was made from (a pin and the patches to it); aside: a tree set aside as <dir>.old
-stamp() { { echo "$1"; [ -e "$2" ] && find "$2" -type f | sort | xargs cat; } 2>/dev/null | sha256sum | cut -c1-16; }
+stamp() { { echo "$1"; shift; for p in "$@"; do [ -e "$p" ] && find "$p" -type f | sort | xargs cat; done; } 2>/dev/null | sha256sum | cut -c1-16; }
 aside() { CMD="[ ! -e /w/$1 ] || { rm -rf /w/$1.old; mv /w/$1 /w/$1.old; }"; run; }
 # This repository's folder for the app, as /w/browser-port (the container sees only /w). Only files whose bytes changed are
 # copied (rsync -c), so the rest keep their times: a fresh copy each run gave every shim header a new time and recompiled
@@ -73,11 +105,53 @@ CMD="[ ! -e /w/browser-port ] || chown -R $(id -u):$(id -g) /w/browser-port"; ru
 rsync -rlc --delete "$HERE/$FOLDER/" browser-port/
 # PrusaSlicer's GUI libraries OpenSSL and curl are built by the same script as Bambu Studio's
 if [ $APP = prusa ]; then cp "$HERE/bambu-studio/browser-build/build-gui-libraries.sh" browser-port/browser-build/; fi
-# wxWidgets carries a stamp too (its commit and patches/wxwidgets.patch): a changed patch makes the tree again, else the
-# port's own wx.js and sources of an older patch were built on. Its build folder is remade by build-wxwidgets.sh every run,
-# and the slicer's objects follow its headers by their dependency files.
-WX_STAMP="$WX_COMMIT $(stamp "$WX_COMMIT" "$HERE/$FOLDER/patches/wxwidgets.patch")"
-if [ -d $WX_DIR ] && [ "$(cat $WX_DIR.stamp 2>/dev/null)" != "$WX_STAMP" ]; then echo "wx: $WX_DIR is not today's; set aside"; aside $WX_DIR; fi
+# in_place <dir> <fn>: <dir> made again beside it (<dir>.next, from <dir>'s own commit, then <fn> <dir>.next applies this
+# repository's changes) and only the files whose bytes differ copied over, so every other file keeps its time and the
+# build recompiles only what the changed patches touch (setting a whole tree aside recompiled all of Bambu Studio, ~30
+# min, for a one-file patch). A file the new patches remove is removed. Submodules are left as they are.
+in_place() {
+  local d=$1
+  rm -rf $d.next && git clone -q --no-checkout $d $d.next && git -C $d.next checkout -q "$(git -C $d rev-parse HEAD)"
+  $2 $d.next
+  # -z: names as they are (Bambu has non-ASCII ones); a submodule (mode 160000) is not a file to compare, nor is a file
+  # the patches delete (still in git's index; rsync stopped on it)
+  files() { (cd $d.next && { git ls-files -z --stage | while IFS= read -r -d '' l; do f=${l#*$'\t'}
+                               [ "${l%% *}" = 160000 ] || { [ ! -e "$f" ] && [ ! -L "$f" ]; } || printf '%s\0' "$f"; done
+                             git ls-files -z --others --exclude-standard; }); }
+  local c; c=$(files | rsync -lc --from0 --out-format=%n --files-from=- $d.next/ $d/ | wc -l)
+  (cd $d.next && git ls-files -z --deleted) | while IFS= read -r -d '' f; do rm -f "$d/$f"; done
+  # prune (wx): a file outside git the new tree no longer has (a port file since removed) goes too, as a fresh tree lacks it
+  [ "${3:-}" != prune ] || (cd $d && git ls-files -z --others --exclude-standard) |
+    while IFS= read -r -d '' f; do [ -e "$d.next/$f" ] || [ -L "$d.next/$f" ] || { rm -f "$d/$f"; echo "$d: $f removed"; }; done
+  local n; n=$(files | rsync -lcn --from0 --out-format=%n --files-from=- $d.next/ $d/ | wc -l)
+  [ "$n" = 0 ] || { echo "$d: $n files still differ after the copy" >&2; exit 3; }
+  rm -rf $d.next; echo "$d: $c files changed"
+}
+# wxWidgets carries a stamp too (its commit and patches/wxwidgets.patch). Same commit, another patch: the tree is brought to
+# the new patch in place (in_place, with the port's backends and the glcanvas.h edit build-wxwidgets.sh makes, so the
+# files that script writes compare equal); another commit sets the tree aside and makes it again. build-wxwidgets.sh keeps
+# its build folder and installs only changed files, and the slicer's objects follow wx's headers by their dependency files.
+# (the port's wxwidgets-* folders too: build-wxwidgets.sh copies them into the tree, so they are part of what wx is built from)
+WX_STAMP="$WX_COMMIT $(stamp "$WX_COMMIT" "$HERE/$FOLDER/patches/wxwidgets.patch" "$HERE/$FOLDER"/wxwidgets-opengl "$HERE/$FOLDER"/wxwidgets-web "$HERE/$FOLDER"/wxwidgets-drawing)"
+# --only bambu or link link the wx that was built last: it must be built from today's wx patch (<wx dir>.built is
+# written after each wx build; it differs when the patch changed since, or a run stopped between the wx tree and its build)
+if [ -n "$ONLY" ] && [ "$ONLY" != wx ] && [ "$(cat $WX_DIR.built 2>/dev/null)" != "$WX_STAMP" ]; then
+  echo "--only $ONLY: wx in $W is not built from today's patches/wxwidgets.patch; run with --only wx or without --only" >&2; exit 2
+fi
+wx_changes() {  # dir: patches/wxwidgets.patch, then what build-wxwidgets.sh puts in the tree
+  git -C $1 apply --whitespace=nowarn "$HERE/$FOLDER/patches/wxwidgets.patch"
+  local p=browser-port f
+  for f in $p/wxwidgets-opengl/include/wx/wasm/glcanvas.h $p/wxwidgets-web/include/wx/wasm/*.h; do [ -f "$f" ] && cp "$f" $1/include/wx/wasm/; done
+  for f in $p/wxwidgets-opengl/src/wasm/glcanvas.cpp $p/wxwidgets-web/src/wasm/*.cpp $p/wxwidgets-drawing/src/wasm/graphics.cpp; do [ -f "$f" ] && cp "$f" $1/src/wasm/; done
+  grep -q WXWASM $1/include/wx/glcanvas.h || sed -i 's|^#elif defined(__WXQT__)$|#elif defined(__WXWASM__)\n    #include "wx/wasm/glcanvas.h"\n#elif defined(__WXQT__)|' $1/include/wx/glcanvas.h
+}
+if step wx && [ -d $WX_DIR ] && [ "$(cat $WX_DIR.stamp 2>/dev/null)" != "$WX_STAMP" ] && [ "$(cut -d' ' -f1 $WX_DIR.stamp 2>/dev/null)" = "$WX_COMMIT" ] &&
+   git -C $WX_DIR rev-parse -q --verify HEAD > /dev/null; then
+  echo "wx: $WX_DIR has another patch; changed files only"
+  CMD="chown -R $(id -u):$(id -g) /w/$WX_DIR"; run
+  in_place $WX_DIR wx_changes prune; echo "$WX_STAMP" > $WX_DIR.stamp
+fi
+if step wx && [ -d $WX_DIR ] && [ "$(cat $WX_DIR.stamp 2>/dev/null)" != "$WX_STAMP" ]; then echo "wx: $WX_DIR is not today's; set aside"; aside $WX_DIR; fi
 if [ ! -d $WX_DIR ]; then
   git clone -q $WX_URL $WX_DIR && git -C $WX_DIR checkout -q $WX_COMMIT && git -C $WX_DIR apply --whitespace=nowarn "$HERE/$FOLDER/patches/wxwidgets.patch"
   echo "$WX_STAMP" > $WX_DIR.stamp
@@ -94,10 +168,13 @@ at() {  # url ref dir
 # and the build folder with it, so nothing compiled against the old source is linked in.
 SRC_STAMP="$SRC_TAG $(stamp "$SRC_TAG" "$HERE/$FOLDER/patches/$SRC_PATCH")"
 ENG_STAMP="$ENG_COMMIT $(stamp "$ENG_COMMIT" "$HERE/$FOLDER/patches/muon3d-engine.patch")"
-# Same tag, other patches (a patch added or changed): the tree is made again beside it ($SRC_DIR.next) and only the files
-# whose bytes differ are copied over, so everything else keeps its time and the build recompiles only what the changed
-# patches touch (setting the whole tree aside recompiled all of Bambu Studio, ~30 min, for a one-file patch). A file a
-# patch removes is removed. Another tag still sets the tree and the build folder aside.
+# --only wx or link leave the slicer's trees as they are: they must already be today's patches
+if [ -n "$ONLY" ] && [ "$ONLY" != bambu ] && { [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ] ||
+     { [ $APP != prusa ] && [ "$(cat $ENG_DIR.stamp 2>/dev/null)" != "$ENG_STAMP" ]; }; }; then
+  echo "--only $ONLY: the slicer's source in $W is not today's patches; run with --only bambu or without --only" >&2; exit 2
+fi
+# Same tag, other patches (a patch added or changed): the tree is brought to them in place (in_place, above). Another tag
+# still sets the tree and the build folder aside.
 apply_patches() {  # dir
   if [ -d "$HERE/$FOLDER/patches/$SRC_PATCH" ]; then
     # a series: one patch per file, applied in the order of its "series" file; the first that no longer applies stops the build by name
@@ -107,20 +184,13 @@ apply_patches() {  # dir
     done < "$HERE/$FOLDER/patches/$SRC_PATCH/series"
   elif [ -n "$SRC_PATCH" ]; then git -C $1 apply --whitespace=nowarn "$HERE/$FOLDER/patches/$SRC_PATCH"; fi
 }
-if [ -d $SRC_DIR ] && [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ] && [ "$(cut -d' ' -f1 $SRC_DIR.stamp 2>/dev/null)" = "$SRC_TAG" ] &&
+if step src && [ -d $SRC_DIR ] && [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ] && [ "$(cut -d' ' -f1 $SRC_DIR.stamp 2>/dev/null)" = "$SRC_TAG" ] &&
    git -C $SRC_DIR rev-parse -q --verify HEAD > /dev/null; then
   echo "source: $SRC_DIR has other patches; changed files only"
-  rm -rf $SRC_DIR.next && git clone -q --no-checkout $SRC_DIR $SRC_DIR.next && git -C $SRC_DIR.next checkout -q "$(git -C $SRC_DIR rev-parse HEAD)"
-  apply_patches $SRC_DIR.next
-  files() { (cd $SRC_DIR.next && { git ls-files -z; git ls-files -z --others --exclude-standard; }); }   # -z: names as they are (Bambu has non-ASCII ones)
-  files | rsync -lc --from0 --files-from=- $SRC_DIR.next/ $SRC_DIR/
-  (cd $SRC_DIR.next && git ls-files -z --deleted) | while IFS= read -r -d '' f; do rm -f "$SRC_DIR/$f"; done
-  n=$(files | rsync -lcn --from0 --out-format=%n --files-from=- $SRC_DIR.next/ $SRC_DIR/ | wc -l)
-  [ "$n" = 0 ] || { echo "source: $n files still differ after the copy" >&2; exit 3; }
-  rm -rf $SRC_DIR.next; echo "$SRC_STAMP" > $SRC_DIR.stamp
+  in_place $SRC_DIR apply_patches; echo "$SRC_STAMP" > $SRC_DIR.stamp
 fi
-if [ -d $SRC_DIR ] && [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ]; then echo "source: $SRC_DIR is not $SRC_TAG with today's patches; set aside"; aside $SRC_DIR; aside ${OUT%%/*}; fi
-if [ -d $ENG_DIR ] && [ $APP != prusa ] && [ "$(cat $ENG_DIR.stamp 2>/dev/null)" != "$ENG_STAMP" ]; then echo "engine: $ENG_DIR is not today's; set aside"; aside $ENG_DIR; aside ${OUT%%/*}; fi
+if step src && [ -d $SRC_DIR ] && [ "$(cat $SRC_DIR.stamp 2>/dev/null)" != "$SRC_STAMP" ]; then echo "source: $SRC_DIR is not $SRC_TAG with today's patches; set aside"; aside $SRC_DIR; aside ${OUT%%/*}; fi
+if step src && [ -d $ENG_DIR ] && [ $APP != prusa ] && [ "$(cat $ENG_DIR.stamp 2>/dev/null)" != "$ENG_STAMP" ]; then echo "engine: $ENG_DIR is not today's; set aside"; aside $ENG_DIR; aside ${OUT%%/*}; fi
 if [ ! -d $SRC_DIR ]; then
   at $SRC_URL $SRC_TAG $SRC_DIR
   apply_patches $SRC_DIR
@@ -162,29 +232,30 @@ CMD="export ORCA_WASM_ROOT=/w/ow ORCA_EMSDK=/emsdk VARIANT=mt; bash /w/$ENG_DIR/
 
 # Bambu Studio and PrusaSlicer include boost/stacktrace.hpp (Boost.Stacktrace, header-only; the engine's Boost build leaves it out).
 # The GUI compiles it with BOOST_STACKTRACE_USE_NOOP (wasm has no unwinder), so the headers are all it needs.
+# (-u: copied once; a copy every run gave the headers a new time and recompiled the four GUI files that include them)
 if [ $BASE != orca ]; then
-  CMD="cp -r /w/ow/deps-src/boost-1.84.0/libs/stacktrace/include/boost/. /w/ow/prefix-mt/include/boost/"; run
+  CMD="cp -ru /w/ow/deps-src/boost-1.84.0/libs/stacktrace/include/boost/. /w/ow/prefix-mt/include/boost/"; step libs && run
 fi
 # PrusaSlicer: OpenSSL and curl, then the libraries only it uses (into /w/ow), its own Eigen 3.3.7 and OCCT 7.6.1,
 # wxWidgets, then PrusaSlicer.
 if [ $APP = prusa ]; then
-  CMD="bash /w/browser-port/browser-build/build-gui-libraries.sh && bash /w/browser-port/browser-build/build-prusaslicer-libraries.sh | tee /w/pdeps.log && ! grep -q FAILED /w/pdeps.log"; run
+  CMD="bash /w/browser-port/browser-build/build-gui-libraries.sh && bash /w/browser-port/browser-build/build-prusaslicer-libraries.sh | tee /w/pdeps.log && ! grep -q FAILED /w/pdeps.log"; step libs && run
   CMD="bash /w/browser-port/browser-build/build-eigen.sh"; [ -d prefix-eigen ] || run
   CMD="bash /w/browser-port/browser-build/build-occt-prusaslicer.sh"; [ -f prefix-occt/lib/cmake/opencascade/OpenCASCADEConfig.cmake ] || run
-  CMD="bash /w/browser-port/browser-build/build-wxwidgets.sh"; run
+  CMD="bash /w/browser-port/browser-build/build-wxwidgets.sh"; if step wx; then run; cp $WX_DIR.stamp $WX_DIR.built; fi
   CMD="bash /w/browser-port/browser-build/build-slicer.sh | tee /w/pgui.run.log && grep -q BUILD-OK /w/pgui.run.log && ln -sfn ../../../prusa/resources /w/$OUT/resources && cp /w/browser-port/wxwidgets-web/js/wxwebview-sw.js /w/$OUT/"
   run -e TARGETS=PrusaSlicer
   echo "built: $W/$OUT/prusaslicer.html"; exit 0
 fi
 
 # The GUI-only libraries, OCCT, wxWidgets, then the slicer.
-CMD="bash /w/browser-port/browser-build/build-gui-libraries.sh && bash /w/browser-port/browser-build/build-opencv.sh"; run
-if [ $APP = bambu ]; then CMD="bash /w/browser-port/browser-build/build-gui-libraries-bambu.sh"; run; fi
+CMD="bash /w/browser-port/browser-build/build-gui-libraries.sh && bash /w/browser-port/browser-build/build-opencv.sh"; step libs && run
+if [ $APP = bambu ]; then CMD="bash /w/browser-port/browser-build/build-gui-libraries-bambu.sh"; step libs && run; fi
 # OCCT 7.6.0 (the version both slicers pin, with their 0001-OCCT-fix.patch) for STEP import: /w/occt/prefix-7.6.0, which
 # browser-build/CMakeLists.txt reads at /occt.
 CMD="OCCT_WORK=/w/occt SLICER_SRC=/w/$SRC_DIR bash /w/browser-port/shared/occt/build-occt.sh"
 [ -f occt/prefix-7.6.0/lib/cmake/opencascade/OpenCASCADEConfig.cmake ] || run
-CMD="bash /w/browser-port/browser-build/build-wxwidgets.sh"; run $WX_ENV
+CMD="bash /w/browser-port/browser-build/build-wxwidgets.sh"; if step wx; then run $WX_ENV; cp $WX_DIR.stamp $WX_DIR.built; fi
 # The vendor presets bundle: one file under resources/b3d-bundle that the program's worker serves the preset files from,
 # made from the (patched) profiles; the build preloads it. Rewritten on every run; its js and CMake lines are in browser-port/.
 CMD="python3 /w/browser-port/browser-build/presets-bundle/write-presets-bundle.py /w"; run $BUNDLE_ENV
@@ -210,5 +281,13 @@ else
   RES="ln -sfn ../$SRC_DIR/resources /w/bgui/resources"
 fi
 CMD="bash /w/browser-port/browser-build/build-slicer.sh && $RES && cp /w/browser-port/wxwidgets-web/js/wxwebview-sw.js /w/bgui/"
+# The link runs every time, even when no object changed: the preloaded resources and presets bundle are not among
+# its inputs (before, it ran every time anyway, because every run recompiled the GUI)
+CMD="rm -f /w/bgui/$PROG.html && $CMD"
+# Bambu Studio's maker-free copy (images, web, hms) is made by CMake's configure only, which a kept bgui/ does not run
+# again: made again here every run, from today's tree, so a patched page or image is not shipped old
+if [ $APP = bambu ]; then
+  CMD="{ [ ! -d /w/bgui/maker-free ] || python3 /w/browser-port/browser-build/remove-maker-branding.py /w/bambu/resources /w/bgui/maker-free; } && $CMD"
+fi
 run -e TARGETS=$TARGET -v "$W/occt/prefix-7.6.0":/occt:ro
 echo "built: $W/bgui/$PROG.html"
