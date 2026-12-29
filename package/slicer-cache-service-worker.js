@@ -140,6 +140,7 @@
   }
   // A file the copy already holds whole (by the install, or kept here), though the install is not whole yet.
   function fromKept(url) {
+    if (record) return Promise.resolve(null);   // a whole install answers everything it has: nothing to look up
     return Promise.all([list(), liveIso()]).then(function (both) {
       var e = both[0] && both[0][url.href];
       if (!e) return null;
@@ -158,7 +159,7 @@
   // (an object appears under its name only whole, as the install's own; a .part left behind is removed with the objects
   // no version uses once an install is whole).
   function keep(url, res, wait) {
-    if (res.status !== 200 || res.type !== 'basic' || !res.body) return;
+    if (record || res.status !== 200 || res.type !== 'basic' || !res.body) return;
     var copy = res.clone();
     var p = list().then(function (m) {
       var e = m && m[url.href];

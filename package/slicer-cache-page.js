@@ -14,9 +14,17 @@
     if (!sw) return Promise.resolve(false);
     if (sw.controller) return Promise.resolve(true);
     return new Promise(function (done) {
+      var registered = false;
       var t = setTimeout(function () { done(false); }, wait);
-      sw.addEventListener('controllerchange', function () { clearTimeout(t); done(true); }, { once: true });
-      sw.register(swUrl).catch(function () { clearTimeout(t); done(false); });
+      // a browser that keeps service workers off can leave the registration unanswered: no answer in 1 s, no wait
+      var t1 = setTimeout(function () { if (!registered) { clearTimeout(t); done(false); } }, Math.min(1000, wait));
+      sw.addEventListener('controllerchange', function () { clearTimeout(t); clearTimeout(t1); done(true); }, { once: true });
+      sw.register(swUrl).then(function (reg) {
+        registered = true;
+        // already active and nothing new installing (a hard reload, which leaves the page without its worker on purpose):
+        // the worker will not take this page: a moment for a worker that is just activating to claim it, no more
+        if (reg && reg.active && !reg.installing && !reg.waiting) { clearTimeout(t); setTimeout(function () { done(false); }, 300); }
+      }, function () { clearTimeout(t); clearTimeout(t1); done(false); });
     });
   };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -27,7 +27,13 @@ const APPS = {
   bambu: ['Bambu Studio by Bambu Lab, running in your browser.', 'Unofficial: not made or endorsed by Bambu Lab.'],
   orca: ['OrcaSlicer by SoftFever and the OrcaSlicer contributors, running in your browser.', 'Unofficial: not made or endorsed by the OrcaSlicer team.'],
   prusa: ['PrusaSlicer by Prusa Research, running in your browser.', 'Unofficial: not made or endorsed by Prusa Research.'],
+  snapmaker: ['Snapmaker Orca by Snapmaker, running in your browser.', 'Unofficial: not made or endorsed by Snapmaker.'],
+  elegoo: ['ElegooSlicer by Elegoo, running in your browser.', 'Unofficial: not made or endorsed by Elegoo.'],
+  anycubic: ['Anycubic Slicer Next by Anycubic, running in your browser.', 'Unofficial: not made or endorsed by Anycubic.'],
+  creality: ["Creality Print by Creality, running in your browser, without Creality's closed add-ons.", 'Unofficial: not made or endorsed by Creality.'],
 };
+const NAMES = { bambu: 'Bambu Studio', orca: 'OrcaSlicer', prusa: 'PrusaSlicer', snapmaker: 'Snapmaker Orca', elegoo: 'ElegooSlicer',
+  anycubic: 'Anycubic Slicer Next', creality: 'Creality Print' };
 for (const [app, [by, unofficial]] of Object.entries(APPS)) test(`${app}: the loading screen is the plain ground with its credit and unofficial lines`, () => {
   const { document, all } = dom();
   const intervals = [];
@@ -42,14 +48,21 @@ for (const [app, [by, unofficial]] of Object.entries(APPS)) test(`${app}: the lo
   assert.match(css, /#credit\{[^}]*background:#0f1114[;}]/);
   assert.equal(document.documentElement.style.background, '#0f1114');
   assert.doesNotMatch(css, /url\(/, 'no backdrop picture, even when the page names one');
-  assert.doesNotMatch(css, /\.box|box-shadow|border:1px/, 'no boxed panel');
+  // the small print (unofficial line, licence links) readable: no colour under 4.5:1 on the ground
+  const lum = (h) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ground = lum('#0f1114');
+  for (const m of css.matchAll(/(?:^|[;{])color:(#[0-9a-f]{6})/g)) assert.ok((lum(m[1]) + 0.05) / (ground + 0.05) >= 4.5, m[1] + ' is too faint on the ground');
+  assert.doesNotMatch(css, /\.box|box-shadow|border:|border-radius:([3-9]|\d\d)|padding:/, 'no boxed panel');
+  // the one ground: only the screen itself and the progress bar's track and fill have a background
+  for (const m of css.matchAll(/([^{}]+)\{[^}]*background:/g)) assert.match(m[1], /^#credit( \.bar| \.fill)?$/, m[1] + ' has a background');
   const words = all(screen).filter((n) => n.tagName === 'P').map((n) => n.textContent);
   assert.deepEqual(words, [by, unofficial], 'one credit line, then the unofficial line, nothing else as lines');
   assert.ok(!all(screen).some((n) => n.tagName === 'H1' || n.tagName === 'IMG'), 'no title block, no logo');
   // the copy's source and licence stay linked (AGPL-3.0 section 6)
   const links = all(screen).filter((n) => n.tagName === 'A').map((n) => [n.textContent, n.href]);
   assert.deepEqual(links, [['Source code of this browser copy', 'SOURCE.txt'], ['Licence', 'LICENSE.txt']]);
-  assert.equal(document.title, { bambu: 'Bambu Studio', orca: 'OrcaSlicer', prusa: 'PrusaSlicer' }[app]);
+  assert.equal(document.title, NAMES[app]);
 });
 
 test('every program: the wait for the service worker is a page script, before the loader', () => {
@@ -96,10 +109,30 @@ test('B3DSlicerCacheReady: registers the worker and answers when it takes the pa
   assert.equal(await ready, true);
   assert.equal(registered, '../wxwebview-sw.js');
 });
+test('B3DSlicerCacheReady: a registered worker that has not taken the page yet is waited for 4 s, no longer', async () => {
+  const real = setTimeout; let longest = 0;
+  const ctx = { navigator: { serviceWorker: { controller: null, register: () => Promise.resolve({ installing: {} }), addEventListener() {} } },
+    setTimeout: (f, ms) => { longest = Math.max(longest, ms); return real(f, 1); }, clearTimeout, Promise };
+  ctx.self = ctx;
+  vm.runInNewContext(read('slicer-cache-page.js'), ctx);
+  assert.equal(await ctx.B3DSlicerCacheReady('x'), false);
+  assert.equal(longest, 4000);
+});
 test('B3DSlicerCacheReady: a worker that never takes the page, a refused one, or none: the network after at most the wait', async () => {
   const t0 = Date.now();
   assert.equal(await pageHalf({ controller: null, register: () => Promise.resolve({}), addEventListener() {} })('x', { wait: 50 }), false);
   assert.ok(Date.now() - t0 < 1000);
   assert.equal(await pageHalf({ controller: null, register: () => Promise.reject(new Error('no')), addEventListener() {} })('x'), false);
   assert.equal(await pageHalf(undefined)('x'), false);
+});
+test('B3DSlicerCacheReady: a worker already active that will not take the page (a hard reload): no wait', async () => {
+  const t0 = Date.now();
+  assert.equal(await pageHalf({ controller: null, register: () => Promise.resolve({ active: {}, installing: null, waiting: null }),
+    addEventListener() {} })('x'), false);
+  assert.ok(Date.now() - t0 < 600, Date.now() - t0 + ' ms');
+});
+test('B3DSlicerCacheReady: a registration that never answers (service workers kept off) costs at most 1 s, not the whole wait', async () => {
+  const t0 = Date.now();
+  assert.equal(await pageHalf({ controller: null, register: () => new Promise(() => {}), addEventListener() {} })('x'), false);
+  assert.ok(Date.now() - t0 < 1500, Date.now() - t0 + ' ms');
 });

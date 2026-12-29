@@ -26,8 +26,9 @@
   if (!t) return;
   document.title = t.name;
 
-  // The site's dark ground and words (Boolean3d's Gallery theme: --gl-page, --gl-ink, --gl-ink-2, --gl-ink-3, --gl-line).
-  var GROUND = '#0f1114', INK = '#eef1f5', INK2 = '#a3aab4', INK3 = '#737b86', LINE = '#252a31';
+  // The site's dark ground and words (Boolean3d's Gallery theme: --gl-page, --gl-ink, --gl-ink-2, --gl-line).
+  // Small print stays in INK2 (8:1 on the ground): the unofficial line and the licence links must be readable.
+  var GROUND = '#0f1114', INK = '#eef1f5', INK2 = '#a3aab4', LINE = '#252a31';
   document.documentElement.style.background = GROUND;   // before the screen is on the page, the page is already that colour
   var css = '#credit{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;'
     + 'background:' + GROUND + ';color:' + INK + ';font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:opacity .4s}'
@@ -37,11 +38,10 @@
     + '#credit .fill{height:100%;width:0;background:' + INK2 + ';transition:width .2s}'
     + '#credit .state{color:' + INK + ';min-height:21px}'
     + '#credit .first,#credit .part{font-size:13px;color:' + INK2 + '}'
-    + '#credit .about{position:absolute;left:16px;right:16px;bottom:20px;text-align:center;font-size:12px;color:' + INK3 + '}'
+    + '#credit .about{position:absolute;left:16px;right:16px;bottom:20px;text-align:center;font-size:12px;color:' + INK2 + '}'
     + '#credit .about p{margin:0 0 2px}'
-    + '#credit .about .by{color:' + INK2 + '}'
     + '#credit .links{margin-top:6px}'
-    + '#credit a{color:' + INK3 + ';margin:0 8px}'
+    + '#credit a{color:' + INK2 + ';margin:0 8px}'
     + '#progress-container{display:none}';
   var style = document.createElement('style');
   style.textContent = css;
