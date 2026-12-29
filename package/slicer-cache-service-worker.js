@@ -8,6 +8,11 @@
 //   - every other file of the app folder: the installed copy first, else the network.
 // The web view's own handler (above) fetches the slicer's web pages itself: the worker's fetch is wrapped, so those
 // come from the copy too. Earlier versions are left to install-and-lazy-load.js (an update downloads only what changed).
+// Before the install is whole (a first visit, or a visit that ended before the background install did), every file of
+// the version this worker fetches for a page (the program's script, .wasm and start data: the start page lets the worker
+// take the page before it asks for them, slicer-cache-page.js) is written into the same copy, under the name the install
+// gives it (files.js: its content hash), as it arrives. The install then finds it there and does not download it again,
+// and the next visit reads it from there even without a whole install.
 (function () {
   var scope = new URL(self.SLICER_VERSION_DIR || './', self.location.href);
   var app = new URL('./', self.location.href);
@@ -108,7 +113,79 @@
         return caches.open(PAGES).then(function (c) { return c.match(href); });
       });
   }
-  function answer(r, url) {
+  // The version's files as the install names them (files.js, made by package.mjs: SLICER_FILES): address -> [object, bytes].
+  var listP = null;
+  function list() {
+    if (listP) return listP;
+    listP = net(new URL('files.js', scope).href).then(function (res) {
+      if (!res.ok) throw new Error(res.status);
+      return res.text();
+    }).then(function (t) {
+      var L = JSON.parse(t.replace(/^\s*window\.SLICER_FILES\s*=\s*/, '').replace(/;\s*$/, ''));
+      var at = function (rel) { return new URL(rel, scope).href; };
+      var enc = function (p) { return p.split('/').map(encodeURIComponent).join('/'); };
+      var m = {};
+      (L.startFiles || []).forEach(function (f) { if (f[2]) m[at(f[0])] = [f[2], f[1]]; });
+      (L.files || []).forEach(function (f) { if (f[3]) m[at(L.base + enc(f[0]))] = [f[3], f[1] + (f[2] || 0)]; });
+      (L.fonts || []).forEach(function (f) { if (f.hash) m[at(L.base + enc(f.path))] = [f.hash, f.bytes || 0]; });
+      return m;
+    }).catch(function () { listP = null; return null; });
+    return listP;
+  }
+  function objects(create) {
+    if (!navigator.storage || !navigator.storage.getDirectory) return Promise.reject(new Error('no storage'));
+    return navigator.storage.getDirectory().then(function (d) { return d.getDirectoryHandle('b3d-slicer', { create: create }); })
+      .then(function (d) { return d.getDirectoryHandle(parts[0], { create: create }); })
+      .then(function (d) { return d.getDirectoryHandle('objects', { create: create }); });
+  }
+  // A file the copy already holds whole (by the install, or kept here), though the install is not whole yet.
+  function fromKept(url) {
+    return Promise.all([list(), liveIso()]).then(function (both) {
+      var e = both[0] && both[0][url.href];
+      if (!e) return null;
+      return objects(false).then(function (d) { return d.getFileHandle(e[0]); }).then(function (h) { return h.getFile(); })
+        .then(function (file) {
+          if (file.size !== e[1]) return null;   // half written (a visit that stopped): from the network
+          var ext = (/\.([a-z0-9]+)$/i.exec(url.pathname) || [])[1];
+          var h = { 'content-type': TYPE[(ext || '').toLowerCase()] || 'application/octet-stream', 'content-length': String(file.size) };
+          var iso = both[1] || {};
+          Object.keys(iso).forEach(function (k) { h[k] = iso[k]; });
+          return new Response(file, { headers: h });
+        });
+    }).catch(function () { return null; });
+  }
+  // Writes a whole answer from the network into the copy: <object>.sw.part, its size checked, then renamed to <object>
+  // (an object appears under its name only whole, as the install's own; a .part left behind is removed with the objects
+  // no version uses once an install is whole).
+  function keep(url, res, wait) {
+    if (res.status !== 200 || res.type !== 'basic' || !res.body) return;
+    var copy = res.clone();
+    var p = list().then(function (m) {
+      var e = m && m[url.href];
+      if (!e) return null;
+      var d, h, counted = 0;
+      return objects(true).then(function (dd) { d = dd; return d.getFileHandle(e[0]).then(function (x) { return x.getFile(); })
+        .then(function (f) { return f.size === e[1]; }, function () { return false; }); })
+        .then(function (have) {
+          if (have) return null;
+          return d.getFileHandle(e[0] + '.sw.part', { create: true }).then(function (x) { h = x; return h.createWritable(); })
+            .then(function (w) {
+              var count = new TransformStream({ transform: function (c, ctl) { counted += c.length; ctl.enqueue(c); } });
+              return copy.body.pipeThrough(count).pipeTo(w);
+            }).then(function () {
+              if (counted !== e[1]) throw new Error(e[0] + ': ' + counted + ' bytes, listed ' + e[1]);
+              return d.removeEntry(e[0]).catch(function () {}).then(function () {
+                if (typeof h.move === 'function') return h.move(e[0]);
+                return h.getFile().then(function (f) { return d.getFileHandle(e[0], { create: true }).then(function (x) { return x.createWritable(); })
+                  .then(function (w) { return w.write(f).then(function () { return w.close(); }); }); })
+                  .then(function () { return d.removeEntry(e[0] + '.sw.part'); });
+              });
+            });
+        });
+    }).catch(function () { /* not kept: the install downloads it, as before */ });
+    if (wait) { try { wait(p); } catch (x) { /* the event is over: the write still runs while the worker does */ } }
+  }
+  function answer(r, url, wait) {
     if (PAGE.test(url.pathname)) {
       return net(r).then(function (res) {
         learn(res);
@@ -122,7 +199,9 @@
         return lastPage(url.href).then(function (hit) { if (hit) return hit; throw e; });
       });
     }
-    return fromInstall(url).then(function (hit) { return hit || net(r).then(function (res) { learn(res); return res; }); });
+    return fromInstall(url).then(function (hit) { return hit || fromKept(url); }).then(function (hit) {
+      return hit || net(r).then(function (res) { learn(res); keep(url, res, wait); return res; });
+    });
   }
   self.fetch = function (input, init) {
     var r = input instanceof Request && !init ? input : new Request(input, init);
@@ -133,6 +212,6 @@
     var r = e.request;
     if (r.destination === 'iframe') return;   // the web view's handler (above) answers those, through self.fetch
     var url = mine(r);
-    if (url) e.respondWith(answer(r, url));
+    if (url) e.respondWith(answer(r, url, function (p) { e.waitUntil(p); }));
   });
 })();
