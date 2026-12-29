@@ -219,7 +219,7 @@ var B3DCam = (function () {
       styled = true;
       const st = document.createElement('style');
       st.textContent = 'canvas.b3d-cam{position:absolute;pointer-events:none;z-index:5;display:none;background:#000;object-fit:contain}' +
-        'canvas.b3d-cam:fullscreen{pointer-events:auto;display:block!important}';
+        'canvas.b3d-cam:fullscreen{pointer-events:auto;display:block!important;clip-path:none!important}';
       document.head.appendChild(st);
     }
     const c = document.createElement('canvas');
@@ -256,8 +256,9 @@ var B3DCam = (function () {
       const data = b.slice().buffer, at = performance.timeOrigin + performance.now();
       worker.postMessage({ op: 'chunk', dev: dev, data: data, at: at }, [data]);
     },
-    // Where the camera view is: its top-level window's div (wx.js windowMap) and its rect there, in CSS pixels.
-    place: function (dev, windowId, x, y, w, h, shown, zoom) {
+    // Where the camera view is: its top-level window's div (wx.js windowMap) and its rect there, in CSS pixels, and the
+    // part of it the program's windows show (vx, vy, vw, vh: in the view; a scrolled page hides the rest).
+    place: function (dev, windowId, x, y, w, h, shown, zoom, vx, vy, vw, vh) {
       const p = players.get(dev);
       if (!p) return;
       const c = p.canvas;
@@ -271,6 +272,9 @@ var B3DCam = (function () {
       }
       c.style.left = x + 'px'; c.style.top = y + 'px';
       c.style.width = w + 'px'; c.style.height = h + 'px';
+      // The picture keeps the view's size; only the part on screen is drawn, as a child window is clipped by its parents.
+      const clipped = vw !== undefined && (vx > 0 || vy > 0 || vw < w || vh < h);
+      c.style.clipPath = clipped ? 'inset(' + vy + 'px ' + (w - vx - vw) + 'px ' + (h - vy - vh) + 'px ' + vx + 'px)' : '';
       c.style.display = shown && w > 0 && h > 0 && data ? 'block' : 'none';
       p.zoom = zoom > 1 ? zoom : 1;
       zoomOf(dev, p);

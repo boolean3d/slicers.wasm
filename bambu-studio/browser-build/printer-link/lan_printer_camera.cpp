@@ -217,6 +217,7 @@ struct Host {
     const double            *zoom;
     std::string              dev;   // the player placed now ("" none)
     wxRect                   rect;
+    wxRect                   vis;   // the part of rect its parents show (rect's own coordinates)
     int                      window = 0;
     bool                     shown  = false;
     double                   z      = 0;
@@ -241,13 +242,24 @@ void place(Host &h)
     if (dev.empty()) return;
     auto *tlw = wxDynamicCast(wxGetTopLevelParent(h.win), wxTopLevelWindow);
     if (!tlw) return;
-    const wxRect rect(h.win->ClientToScreen(wxPoint(0, 0)) - tlw->GetScreenPosition(), h.win->GetClientSize());
-    const bool   shown = h.win->IsShownOnScreen();
+    const wxPoint at = tlw->GetScreenPosition();
+    const wxRect rect(h.win->ClientToScreen(wxPoint(0, 0)) - at, h.win->GetClientSize());
+    // The view can sit in a scrolled page (Device: the status panel scrolls when the window is narrow or short), and
+    // the page's canvas, a black box over the window's div, is not clipped by the program's windows: only the part
+    // every parent shows is drawn, or the canvas covers the tab bar and the panels around the camera. A desktop
+    // child window is clipped by its parents the same way.
+    wxRect vis = rect;
+    for (wxWindow *p = h.win->GetParent(); p && !vis.IsEmpty(); p = p->GetParent()) {
+        vis.Intersect(wxRect(p->ClientToScreen(wxPoint(0, 0)) - at, p->GetClientSize()));
+        if (p == tlw) break;
+    }
+    if (!vis.IsEmpty()) vis.Offset(-rect.x, -rect.y);
+    const bool   shown = h.win->IsShownOnScreen() && !vis.IsEmpty();
     const int    window = tlw->GetCSSId();
-    if (dev == h.dev && rect == h.rect && shown == h.shown && window == h.window && *h.zoom == h.z) return;
-    h.dev = dev; h.rect = rect; h.shown = shown; h.window = window; h.z = *h.zoom;
-    MAIN_THREAD_EM_ASM({ B3DCam.place(UTF8ToString($0), $1, $2, $3, $4, $5, $6, $7); }, dev.c_str(), window, rect.x, rect.y,
-           rect.width, rect.height, shown ? 1 : 0, h.z);
+    if (dev == h.dev && rect == h.rect && vis == h.vis && shown == h.shown && window == h.window && *h.zoom == h.z) return;
+    h.dev = dev; h.rect = rect; h.vis = vis; h.shown = shown; h.window = window; h.z = *h.zoom;
+    MAIN_THREAD_EM_ASM({ B3DCam.place(UTF8ToString($0), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11); }, dev.c_str(), window,
+           rect.x, rect.y, rect.width, rect.height, shown ? 1 : 0, h.z, vis.x, vis.y, vis.width, vis.height);
 }
 
 struct Placer : wxTimer {

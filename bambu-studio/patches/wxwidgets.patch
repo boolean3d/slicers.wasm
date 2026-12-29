@@ -2217,10 +2217,10 @@ index 0000000..04745b4
 +  sys.exit(main(sys.argv[1:]))
 diff --git a/build/wasm/template.html b/build/wasm/template.html
 new file mode 100644
-index 0000000..d37002c
+index 0000000..67707a2
 --- /dev/null
 +++ b/build/wasm/template.html
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,132 @@
 +<!doctype html>
 +<html lang="en-us">
 +  <head>
@@ -2239,6 +2239,10 @@ index 0000000..d37002c
 +        z-index: 10;
 +        background-color: black;
 +        overflow: hidden;
++        /* never scrolled: a desktop window does not scroll its own contents. With "hidden" alone the browser still
++           scrolled one when an element laid over it (a web view's iframe, a camera picture) reached past its edge:
++           the whole window slid left or up and its black background showed where its canvas no longer reached. */
++        overflow: clip;
 +        width: 0;
 +        height: 0;
 +      }
@@ -16498,10 +16502,10 @@ index 36906c8..5214a68 100644
  {
 diff --git a/src/wasm/app.cpp b/src/wasm/app.cpp
 new file mode 100644
-index 0000000..6ad5485
+index 0000000..5c5ad31
 --- /dev/null
 +++ b/src/wasm/app.cpp
-@@ -0,0 +1,1200 @@
+@@ -0,0 +1,1250 @@
 +/////////////////////////////////////////////////////////////////////////////
 +// Name:        src/wasm/app.cpp
 +// Purpose      wxApp implementation
@@ -16519,6 +16523,7 @@ index 0000000..6ad5485
 +#include "wx/apptrait.h"
 +
 +#include <deque>
++#include <memory>
 +#include <cstring>
 +#include "wx/dnd.h"
 +#include "wx/nonownedwnd.h"
@@ -16571,6 +16576,7 @@ index 0000000..6ad5485
 +{
 +    // (0 other, 1 user input: mouse, keys, touch, wheel, page focus, 2 a button press; the handler)
 +    std::deque<std::pair<int, std::function<void()>>> s_inputQueue;
++    int s_backMerge = 0;         // what the queue's last entry may absorb (wxWasmQueueMerged); 0 nothing
 +    int s_pressDepth = 0;        // button press handlers running now
 +    int s_deferUserInput = 0;    // > 0: a yield inside one of them; user input waits (z15)
 +}
@@ -16579,11 +16585,31 @@ index 0000000..6ad5485
 +void wxWasmQueueInput(std::function<void()> handler)
 +{
 +    s_inputQueue.emplace_back(0, std::move(handler));
++    s_backMerge = 0;
 +}
 +
 +void wxWasmQueueUserInput(std::function<void()> handler, bool press = false)
 +{
 +    s_inputQueue.emplace_back(press ? 2 : 1, std::move(handler));
++    s_backMerge = 0;
++}
++
++// A page resize, or a mouse move with the same buttons and keys held, that arrives while the one before it still waits
++// in the queue (nothing else queued after it) replaces it: one relayout per pass for the newest size, one move for the
++// newest place. Every handler ran in full before: a relayout costs more than a frame (Bambu Studio's window ~25 ms,
++// its live sidebar drag more), so a window edge or a sash dragged across the screen queued dozens and the window
++// caught up seconds later, drawing every stale size on the way. Browsers coalesce pointer moves per frame the same way
++// (getCoalescedEvents). merge: a non-zero key, equal for entries that may replace each other. Returns true when it
++// was absorbed (the caller updated the waiting entry's data); otherwise the caller queues it with this key.
++static bool wxWasmMergeIntoBack(int merge)
++{
++    return merge != 0 && merge == s_backMerge && !s_inputQueue.empty();
++}
++
++static void wxWasmQueueMerged(int kind, int merge, std::function<void()> handler)
++{
++    s_inputQueue.emplace_back(kind, std::move(handler));
++    s_backMerge = merge;
 +}
 +
 +// z49: an input entry waits that wxWasmDispatchInput would run now (user input counts only while it is not deferred)
@@ -16622,6 +16648,8 @@ index 0000000..6ad5485
 +            break;
 +        const bool press = it->first == 2;
 +        std::function<void()> handler = std::move(it->second);
++        if (std::next(it) == s_inputQueue.end())
++            s_backMerge = 0;   // the entry later input could merge into runs now
 +        s_inputQueue.erase(it);
 +        if (press)
 +            ++s_pressDepth;
@@ -17369,6 +17397,24 @@ index 0000000..6ad5485
 +
 +EM_BOOL MouseCallback(int eventType, const EmscriptenMouseEvent *e, void *userData)
 +{
++    if (eventType == EMSCRIPTEN_EVENT_MOUSEMOVE)
++    {
++        // a move: merged into the move still waiting, if the same buttons and keys are held (wxWasmQueueMerged)
++        static std::shared_ptr<EmscriptenMouseEvent> waiting;
++        const int merge = 0x10000 | (e->buttons & 0xff) << 4 | (e->ctrlKey ? 1 : 0) | (e->shiftKey ? 2 : 0) |
++                          (e->altKey ? 4 : 0) | (e->metaKey ? 8 : 0);
++        if (waiting && wxWasmMergeIntoBack(merge))
++        {
++            const long mx = waiting->movementX + e->movementX, my = waiting->movementY + e->movementY;
++            *waiting = *e;
++            waiting->movementX = mx; waiting->movementY = my;   // the moves it stands for, added up
++            return true;
++        }
++        waiting = std::make_shared<EmscriptenMouseEvent>(*e);
++        const std::shared_ptr<EmscriptenMouseEvent> move = waiting;
++        wxWasmQueueMerged(1, merge, [move, userData]() { MouseCallbackNow(EMSCRIPTEN_EVENT_MOUSEMOVE, move.get(), userData); });
++        return true;
++    }
 +    const EmscriptenMouseEvent copy = *e;
 +    const bool isDouble = IsDoublePress(eventType, e);
 +    wxWasmQueueUserInput([=]() {
@@ -17409,8 +17455,16 @@ index 0000000..6ad5485
 +
 +EM_BOOL ResizeCallback(int eventType, const EmscriptenUiEvent *e, void *userData)
 +{
-+    const EmscriptenUiEvent copy = *e;
-+    wxWasmQueueInput([=]() { ResizeCallbackNow(eventType, &copy, userData); });
++    // the newest size replaces one still waiting (wxWasmQueueMerged): one relayout, for the size the page has now
++    static std::shared_ptr<EmscriptenUiEvent> waiting;
++    if (waiting && wxWasmMergeIntoBack(2))
++    {
++        *waiting = *e;
++        return true;
++    }
++    waiting = std::make_shared<EmscriptenUiEvent>(*e);
++    const std::shared_ptr<EmscriptenUiEvent> size = waiting;
++    wxWasmQueueMerged(0, 2, [eventType, size, userData]() { ResizeCallbackNow(eventType, size.get(), userData); });
 +    return true;
 +}
 +
