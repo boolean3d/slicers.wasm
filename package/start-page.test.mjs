@@ -131,8 +131,9 @@ test('B3DSlicerCacheReady: a worker already active that will not take the page (
     addEventListener() {} })('x'), false);
   assert.ok(Date.now() - t0 < 600, Date.now() - t0 + ' ms');
 });
-test('B3DSlicerCacheReady: a registration that never answers (service workers kept off) costs at most 1 s, not the whole wait', async () => {
-  const t0 = Date.now();
-  assert.equal(await pageHalf({ controller: null, register: () => new Promise(() => {}), addEventListener() {} })('x'), false);
-  assert.ok(Date.now() - t0 < 1500, Date.now() - t0 + ' ms');
+test('B3DSlicerCacheReady: a slow line (the worker script takes 1.5 s to come) is still waited for', async () => {
+  let change = null;
+  const ready = pageHalf({ controller: null, register: () => new Promise((r) => setTimeout(() => { r({ installing: {} }); change(); }, 1500)),
+    addEventListener: (t, f) => { if (t === 'controllerchange') change = f; } })('x');
+  assert.equal(await ready, true);
 });
