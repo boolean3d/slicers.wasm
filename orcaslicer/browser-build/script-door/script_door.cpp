@@ -62,6 +62,25 @@
 #include "slic3r/GUI/Widgets/Button.hpp"
 #ifdef B3D_ORCA
 #include "slic3r/GUI/Jobs/Worker.hpp"
+#else
+// Bambu Studio's own hand tools: the painting brushes, the Preview layer slider's menu, the Cut tool's connectors, Lay
+// on face, and the SVG / Text emboss (script-door: paint, layers, cut, transform, emboss).
+#include "libslic3r/AABBTreeIndirect.hpp"
+#include "libslic3r/AppConfig.hpp"
+#include "libslic3r/CustomGCode.hpp"
+#include "libslic3r/Emboss.hpp"
+#include "libslic3r/EmbossShape.hpp"
+#include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/NSVGUtils.hpp"
+#include "libslic3r/TextConfiguration.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
+#include "slic3r/GUI/I18N.hpp"
+#include "slic3r/GUI/GCodeViewer.hpp"
+#include "slic3r/GUI/IMSlider.hpp"
+#include "slic3r/GUI/Gizmos/GLGizmosManager.hpp"
+#include "slic3r/GUI/Gizmos/GizmoObjectManipulation.hpp"
+#include <boost/nowide/convert.hpp>
+#include "script_door_cores.hpp"
 #endif
 #include <cfloat>
 #include <cmath>
@@ -646,6 +665,137 @@ json remove_part(const json &args)
     plater().changed_object(idx);
     return json{{"object", mo.name}, {"removed", name}};
 }
+
+#ifndef B3D_ORCA
+// ---- Bambu Studio's SVG and Text tools: emboss ------------------------------------------------------------------
+
+Vec3d vec3_whole(const json &a, const char *what)
+{
+    if (!a.is_array() || a.size() != 3) throw DoorError(std::string(what) + " is three numbers [x, y, z]");
+    return Vec3d(a[0].get<double>(), a[1].get<double>(), a[2].get<double>());
+}
+
+double round2(double v) { return std::round(v * 100) / 100; }
+std::string mm(double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return b; }
+
+GLCanvas3D &view3d()
+{
+    GLCanvas3D *c = plater().get_view3D_canvas3D();
+    if (!c) throw DoorError("there is no 3D view yet");
+    return *c;
+}
+
+/** Which copy of the object (copy: from 0), as the door's objects count them. */
+size_t filament_count() { return wxGetApp().preset_bundle->filament_presets.size(); }
+
+// ---- emboss: an SVG's outlines or text on a face, as the SVG and Text tools put them on -------------------------
+
+json emboss(const json &args)
+{
+    int object = -1;
+    ModelObject &mo = object_at(args, object);
+    if (mo.instances.empty()) throw DoorError("the object has no copy on the plate");
+    const bool has_svg = args.contains("svg") && args["svg"].is_string(), has_text = args.contains("text") && args["text"].is_string();
+    if (has_svg == has_text) throw DoorError("emboss takes svg (the SVG file's text) or text (the words), one of them");
+    const double depth = args.value("depth", 1.0);
+    if (!(depth >= 0.01 && depth <= 1e4)) throw DoorError("depth is 0.01 mm or more, as the tool's Depth box allows"); // GLGizmoSVG limits.depth
+    const std::string side = args.value("side", "out");
+    if (side != "out" && side != "in") throw DoorError("side is out (it stands out of the face) or in (it goes into it)");
+    const std::string vol = args.value("volume", side == "out" ? "part" : "negative");
+    ModelVolumeType type = ModelVolumeType::MODEL_PART;
+    if (vol == "part") type = ModelVolumeType::MODEL_PART;
+    else if (vol == "negative") type = ModelVolumeType::NEGATIVE_VOLUME;
+    else if (vol == "modifier") type = ModelVolumeType::PARAMETER_MODIFIER;
+    else throw DoorError("volume is part, negative or modifier (the tool's Add part, Negative part, Modifier)");
+    int filament = 0;
+    if (args.contains("filament") && !args["filament"].is_null()) {
+        filament = args["filament"].get<int>();
+        if (filament < 1 || filament > int(filament_count()))
+            throw DoorError("this plate has filament 1 to " + std::to_string(filament_count()) + ", not " + std::to_string(filament));
+        if (type == ModelVolumeType::NEGATIVE_VOLUME) throw DoorError("a negative part is a hole: it prints in no filament");
+    }
+
+    // The face: the first place a ray from `from` toward `toward` meets the object, as a click on it.
+    if (!args.contains("from") || !args.contains("toward")) throw DoorError("emboss needs from [x, y, z] and toward [dx, dy, dz] (plate mm): a ray at the face");
+    const Vec3d from = vec3_whole(args["from"], "from");
+    Vec3d toward = vec3_whole(args["toward"], "toward");
+    if (toward.norm() < 1e-9) throw DoorError("toward must not be [0, 0, 0]");
+    toward.normalize();
+    const std::vector<b3d_door::RayHit> hits = b3d_door::ray_hits(mo, from, toward);
+    const b3d_door::RayHit *first = b3d_door::first_on(hits);
+    if (!first) throw DoorError("The middle of that face is not on the part (a hole or a gap there).");
+    // Into the part: the next place the ray leaves it is how thick the wall is there.
+    const double wall = b3d_door::wall_at(hits, *first);
+    if (side == "in" && wall > 0 && depth >= wall - 1e-6)
+        throw DoorError("The wall there is " + mm(wall) + " mm thick: a " + mm(depth) + " mm deep logo would go through it.");
+
+    std::string name = args.value("name", std::string());
+    EmbossShape shape;
+    if (has_svg) {
+        if (name.empty()) name = "logo";
+        boost::system::error_code ec;
+        boost::filesystem::create_directories("/tmp/door", ec);
+        const std::string path = "/tmp/door/" + std::regex_replace(name, std::regex("[^A-Za-z0-9_.-]"), "_") + ".svg";
+        const std::string text = args["svg"].get<std::string>();
+        { std::ofstream f(path, std::ios::binary); f << text; }
+        shape = b3d_door::svg_shape(text, path);
+    } else {
+        const std::string words = boost::trim_copy(args["text"].get<std::string>());
+        if (words.empty()) throw DoorError("text is empty");
+        if (name.empty()) name = words;
+        shape = b3d_door::text_shape(words, b3d_door::font_path(args.value("font", std::string()),
+                                                                 {"/wx-fonts", boost::filesystem::path(resources_dir()) / "fonts"}));
+    }
+    std::optional<Vec3d> up;
+    if (args.contains("up") && !args["up"].is_null()) up = vec3_whole(args["up"], "up");
+    std::optional<double> width;
+    std::optional<Vec2d> fit;
+    if (args.contains("width") && !args["width"].is_null()) {
+        width = args["width"].get<double>();
+        if (*width <= 0) throw DoorError("width is above 0 mm");
+    } else if (args.contains("fit") && !args["fit"].is_null()) {
+        const json &f = args["fit"];
+        if (!f.is_array() || f.size() != 2) throw DoorError("fit is [u, v] in mm");
+        fit = Vec2d(f[0].get<double>(), f[1].get<double>());
+    }
+    b3d_door::Embossed made = b3d_door::emboss_on(shape, depth, side == "out", *first, up, width, fit, mo.instances[0]->get_matrix());
+
+    // As EmbossJob's create_volume adds it: the undo step, the volume (a cube first so the mesh is not centred), its
+    // filament, its name and shape, on the bed, chosen in the object list.
+    view3d().reset_all_gizmos();
+    plater().take_snapshot(_u8L("Add Emboss text Volume"));
+    ModelVolume *volume = mo.add_volume(make_cube(1., 1., 1.), type);
+    volume->set_mesh(std::move(made.mesh));
+    volume->calculate_convex_hull();
+    volume->config.set_key_value("extruder", new ConfigOptionInt(filament > 0 ? filament : 1));
+    volume->source.is_from_builtin_objects = true;
+    volume->name = name;
+    volume->set_transformation(Geometry::Transformation(made.volume_tr));
+    if (has_svg) { // DataBase::write: an SVG volume keeps its shape (the SVG tool opens on it again); text is a plain part
+        volume->emboss_shape = shape;
+        volume->emboss_shape->fix_3mf_tr.reset();
+    }
+    if (type == ModelVolumeType::MODEL_PART) {
+        volume->get_object()->ensure_on_bed();
+        view3d().update_instance_printable_state_for_object(size_t(object));
+    }
+    ObjectList *list = wxGetApp().obj_list();
+    wxDataViewItemArray sel = list->reorder_volumes_and_get_selection(object, [volume](const ModelVolume *v) { return v == volume; });
+    if (!sel.IsEmpty()) list->select_item(sel.front());
+    list->selection_changed();
+    plater().update();
+
+    size_t vi = 0;
+    while (vi < mo.volumes.size() && mo.volumes[vi] != volume) ++vi;
+    const BoundingBoxf3 b = volume->mesh().transformed_bounding_box(mo.instances[0]->get_matrix() * volume->get_matrix());
+    json out{{"volume", vi}, {"name", volume->name}, {"kind", volume_kind(*volume)}, {"size", json::array({round2(made.width), round2(made.height)})},
+             {"depth", depth},
+             {"box", json::array({round2(b.min.x()), round2(b.min.y()), round2(b.min.z()), round2(b.max.x()), round2(b.max.y()), round2(b.max.z())})}};
+    if (wall > 0) out["wall"] = round2(wall);
+    if (filament > 0) out["filament"] = filament;
+    return out;
+}
+#endif // B3D_ORCA
 
 // ---- one object: turned, scaled, moved; cut; its layer heights ---------------------------------------------------
 
@@ -1293,6 +1443,12 @@ const std::vector<Action> &actions()
         {"paint", "paint faces of an object, as the painting tools do: supports, no supports, seam, no seam, colour (a filament), fuzzy skin; clear takes it off",
          "object | what | where { facing? (down, up, side, [x,y,z]) | within? degrees (30) | box? { min, max } plate mm | below? | above? (mm) | all? } | filament? | clear?",
          true, 0, [](auto &, auto &a) { return paint(a); }},
+#ifndef B3D_ORCA
+        {"emboss", "an SVG's outlines or text on a face of an object, as the SVG and Text tools put them on: raised, sunk, or flush in another filament",
+         "object | svg (the file's text) or text (+ font?: a font of the program, Noto Sans) | from [x,y,z] and toward [dx,dy,dz] plate mm: a ray, its first hit is the face | up? [x,y,z] where its top points | "
+         "width? mm or fit? [u,v] mm (keeps proportions) | depth (mm, 1) | side (out: stands out, in: goes in) | volume? (part, negative, modifier) | filament? N | name?",
+         true, 0, [](auto &, auto &a) { return emboss(a); }},
+#endif
         {"select", "select an object (or all), as a click does", "object? (index, name or \"all\")", true, 0, [](auto &, auto &a) { select(a); return status(); }},
         {"clone", "copies of an object, as Clone with that number", "object | copies", true, 120, [](auto &, auto &a) {
              select(a);

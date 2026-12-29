@@ -14,6 +14,7 @@ const JS = read('bambu-studio/browser-build/script-door/script-door.js');
 test('OrcaSlicer builds the very same door as Bambu Studio', () => {
   assert.equal(read('orcaslicer/browser-build/script-door/script_door.cpp'), CPP, 'copy bambu-studio/browser-build/script-door/script_door.cpp to orcaslicer/browser-build/script-door/');
   assert.equal(read('orcaslicer/browser-build/script-door/script-door.js'), JS, 'copy script-door.js the same way');
+  assert.equal(read('orcaslicer/browser-build/script-door/script_door_cores.hpp'), read('bambu-studio/browser-build/script-door/script_door_cores.hpp'), 'copy script_door_cores.hpp the same way');
   const cmake = read('orcaslicer/browser-build/CMakeLists.txt');
   assert.match(cmake, /target_sources\(libslic3r_gui PRIVATE "\$\{CMAKE_CURRENT_SOURCE_DIR\}\/script-door\/script_door.cpp"\)/);
   assert.match(cmake, /COMPILE_DEFINITIONS B3D_ORCA/);
