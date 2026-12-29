@@ -336,7 +336,8 @@ addToLibrary({
 
   wxpage_wv_set_rect__proxy: 'async',
   wxpage_wv_set_rect__deps: ['$wxPageWeb'],
-  wxpage_wv_set_rect: function (id, tlwId, x, y, w, h, shown) {
+  // (vx, vy, vw, vh): the part of the view its parents show, in the view; the rest is clipped (and takes no clicks)
+  wxpage_wv_set_rect: function (id, tlwId, x, y, w, h, shown, vx, vy, vw, vh) {
     var v = Module.wxwvViews && Module.wxwvViews.get(id);
     if (!v) return;
     var host = wxPageWeb.host(tlwId);
@@ -346,6 +347,8 @@ addToLibrary({
     s.top = y + 'px';
     s.width = w + 'px';
     s.height = h + 'px';
+    var clipped = vw !== undefined && (vx > 0 || vy > 0 || vw < w || vh < h);
+    s.clipPath = clipped ? 'inset(' + vy + 'px ' + (w - vx - vw) + 'px ' + (h - vy - vh) + 'px ' + vx + 'px)' : '';
     s.display = (shown && w > 0 && h > 0) ? 'block' : 'none';
   },
 
