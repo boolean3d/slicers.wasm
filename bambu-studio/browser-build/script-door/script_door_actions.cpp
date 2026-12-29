@@ -29,6 +29,8 @@
 #include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/AABBTreeIndirect.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
+#include "libslic3r/ExPolygon.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/Plater.hpp"
@@ -46,6 +48,12 @@
 using json = nlohmann::json;
 using namespace Slic3r;
 using namespace Slic3r::GUI;
+
+namespace Slic3r { namespace GUI {
+// The Cut tool's own steps around a cut, free functions of GLGizmoAdvancedCut.cpp (:1193, :1243) not in its header.
+void update_object_cut_id(CutObjectBase &cut_id, ModelObjectCutAttributes attributes, const int dowels_count);
+void synchronize_model_after_cut(Model &model, const CutObjectBase &cut_id);
+}} // namespace Slic3r::GUI
 
 namespace {
 
@@ -247,9 +255,18 @@ json paint(const json &args)
         view3d().post_event(SimpleEvent(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS));
         view3d().set_as_dirty();
     }
-    return json{{"object", p.object}, {"kind", colour ? "colour" : kind}, {"as", as}, {"changed", updated},
+    json out{{"object", p.object}, {"kind", colour ? "colour" : kind}, {"as", as}, {"changed", updated},
                 {"faces", painted}, // faces now carrying this paint (split faces count each piece; 0 after erase)
                 {"painted", json{{"supports", mo->is_fdm_support_painted()}, {"seam", mo->is_seam_painted()}, {"colour", mo->is_mm_painted()}}}};
+    if (kind == "supports") {
+        // Painted supports print only with support on (the object's own setting, or the process's): say so.
+        const ConfigOption *own = mo->config.option("enable_support");
+        const bool on = own ? own->getBool() : wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_bool("enable_support");
+        out["support_on"] = on;
+        if (!on && state == EnforcerBlockerType::ENFORCER)
+            out["note"] = "support is off: painted supports print only with Enable support on (settings { set: { enable_support: 1 } })";
+    }
+    return out;
 }
 
 // ---- layers: the Preview's layer slider and its menu -------------------------------------------------------------
@@ -333,13 +350,11 @@ json layers(const json &args)
     const std::string add = args.value("add", std::string()), remove = args.value("remove", false) ? "yes" : "";
     if (add.empty() && remove.empty()) return json{{"marks", marks()}, {"layers", layer_zs().size()}};
 
-    PartPlate *plate = plater().get_partplate_list().get_curr_plate();
-    if (!plate || !plate->is_slice_result_valid()) throw ActionError("the layer slider is on a sliced plate: slice first");
     const std::vector<double> zs = layer_zs();
     GLCanvas3D *pc = plater().get_preview_canvas3D();
     IMSlider *s = pc ? pc->get_gcode_viewer().get_layers_slider() : nullptr;
     if (!s || zs.empty() || s->GetMaxValue() + 1 != int(zs.size()))
-        throw ActionError("the layer slider is not filled yet: show the Preview (tab { to: \"preview\" }), then ask again");
+        throw ActionError("the layer slider is not filled yet: slice, show the Preview (tab { to: \"preview\" }), then ask again");
     const int idx = layer_index(args, zs);
     // The thumb to that layer, as the person drags it (the menu acts at the upper thumb).
     s->SetHigherValue(idx);
@@ -347,8 +362,13 @@ json layers(const json &args)
     const CustomGCode::Info before = s->GetTicksValues();
 
     if (!remove.empty()) {
+        // Delete Pause / Delete Filament Change / ...: the mark at that layer as the slider holds it (its type decides
+        // what the Preview redoes, Plater.cpp:11614), as the edit menu passes it (IMSlider.cpp:1413).
+        const CustomGCode::Item *mark = nullptr;
+        for (const CustomGCode::Item &it : before.gcodes) if (std::abs(it.print_z - zs[idx]) < epsilon()) mark = &it;
+        if (!mark) throw ActionError("layer " + std::to_string(idx + 1) + " has no mark");
         TickCode t;
-        t.tick = idx;
+        t.tick = idx; t.type = mark->type; t.extruder = mark->extruder; t.color = mark->color; t.extra = mark->extra;
         SliderMenu::remove(*s, t);
     } else if (add == "pause") {
         SliderMenu::add(*s, CustomGCode::PausePrint);
@@ -366,9 +386,11 @@ json layers(const json &args)
         SliderMenu::add_custom(*s, g);
     } else throw ActionError("add is pause, filament, custom or template");
 
-    if (s->GetTicksValues() == before)
+    if (s->GetTicksValues() == before) {
+        s->reset_post_tick_event();
         throw ActionError(remove.empty() ? "the slider took no " + add + " at layer " + std::to_string(idx + 1) + " (it has a mark there: remove it first)"
-                                         : "layer " + std::to_string(idx + 1) + " has no mark");
+                                         : "the slider kept the mark at layer " + std::to_string(idx + 1));
+    }
     post_ticks_changed(*s);
     json now = json::array();
     for (const CustomGCode::Item &it : s->GetTicksValues().gcodes) {
@@ -378,30 +400,11 @@ json layers(const json &args)
         if (it.type == CustomGCode::ToolChange) r["filament"] = it.extruder;
         now.push_back(r);
     }
-    return json{{"layer", idx + 1}, {"z", std::round(zs[idx] * 1000) / 1000}, {"marks", now}, {"resliced", true}};
+    return json{{"layer", idx + 1}, {"z", std::round(zs[idx] * 1000) / 1000}, {"marks", now},
+                {"printer_file", "out of date: slice again for the change to be in what prints"}};
 }
 
 // ---- cut --------------------------------------------------------------------------------------------------------
-
-// Ported from GLGizmoAdvancedCut.cpp:1193 (update_object_cut_id) and :1243 (synchronize_model_after_cut).
-void update_object_cut_id(CutObjectBase &cut_id, ModelObjectCutAttributes attributes, const int dowels_count)
-{
-    if (!attributes.has(ModelObjectCutAttribute::KeepUpper) || !attributes.has(ModelObjectCutAttribute::KeepLower) ||
-        attributes.has(ModelObjectCutAttribute::InvalidateCutInfo))
-        return;
-    if (cut_id.id().invalid()) cut_id.init();
-    int cut_obj_cnt = -1;
-    if (attributes.has(ModelObjectCutAttribute::KeepUpper)) cut_obj_cnt++;
-    if (attributes.has(ModelObjectCutAttribute::KeepLower)) cut_obj_cnt++;
-    if (attributes.has(ModelObjectCutAttribute::CreateDowels)) cut_obj_cnt += dowels_count;
-    if (cut_obj_cnt > 0) cut_id.increase_check_sum(size_t(cut_obj_cnt));
-}
-
-void synchronize_model_after_cut(Model &model, const CutObjectBase &cut_id)
-{
-    for (ModelObject *obj : model.objects)
-        if (obj->is_cut() && obj->cut_id.has_same_id(cut_id) && !obj->cut_id.is_equal(cut_id)) obj->cut_id.copy(cut_id);
-}
 
 json cut(const json &args)
 {
@@ -423,7 +426,8 @@ json cut(const json &args)
         int above = 0, below = 0;
         for (int i = 0; i < 8; ++i) {
             const Vec3d c((i & 1) ? box.max.x() : box.min.x(), (i & 2) ? box.max.y() : box.min.y(), (i & 4) ? box.max.z() : box.min.z());
-            (normal.dot(c - center) > 0 ? above : below)++;
+            const double d = normal.dot(c - center);
+            if (d > 0.01) ++above; else if (d < -0.01) ++below; // a plane on the object's face cuts nothing off
         }
         if (above == 0 || below == 0)
             throw ActionError("the cut misses the object (it spans z " + num(box.min.z()) + " to " + num(box.max.z()) + " mm)");
@@ -440,6 +444,7 @@ json cut(const json &args)
     // Connectors, as added on the cut face in the tool's Connectors mode: a plug (on one half, a hole in the other) or a
     // dowel (a separate pin, holes in both halves). at: [x, y] in plate mm on the cut (z follows the plane).
     CutConnectors connectors;
+    std::vector<Vec3d> on_cut; // each connector's centre on the cut, plate mm
     int dowels = 0;
     for (const json &c : args.value("connectors", json::array())) {
         const std::string type = c.value("type", "plug"), style = c.value("style", "prism"), shape = c.value("shape", "circle");
@@ -462,8 +467,6 @@ json cut(const json &args)
         if (!c.contains("at") || !c["at"].is_array() || c["at"].size() < 2) throw ActionError("a connector needs at: [x, y] on the cut (plate mm)");
         Vec3d w(c["at"][0].get<double>(), c["at"][1].get<double>(), c["at"].size() > 2 ? c["at"][2].get<double>() : center.z());
         w -= normal * normal.dot(w - center); // onto the cut plane (GLGizmoAdvancedCut::put_connectors_on_cut_plane)
-        if (w.x() < box.min.x() || w.x() > box.max.x() || w.y() < box.min.y() || w.y() > box.max.y())
-            throw ActionError("a connector at " + vec(w).dump() + " is off the object");
         CutConnector cc(w - mi->get_offset(), rotate_m, size * 0.5f, depth, size_tol, depth_tol, at);
         // GLGizmoAdvancedCut::apply_connectors_in_model (GLGizmoAdvancedCut.cpp:1517)
         if (cc.attribs.type == CutConnectorType::Dowel) {
@@ -472,6 +475,42 @@ json cut(const json &args)
         } else
             cc.pos += normal * 0.5 * double(cc.height);
         connectors.push_back(cc);
+        on_cut.push_back(w);
+    }
+
+    if (!connectors.empty()) {
+        // The tool takes a connector only inside the cut's own outline and apart from the others
+        // (GLGizmoAdvancedCut::is_outside_of_cut_contour / is_conflict_for_connector, GLGizmoAdvancedCut.cpp:2178, :2225):
+        // the cut face, sliced in the plane's own frame, and each connector's rim (60 points for a circle) inside it.
+        const Transform3d to_plane = (Geometry::translation_transform(center) * rotate_m).inverse();
+        ExPolygons face;
+        for (const ModelVolume *mv : mo->volumes) {
+            if (!mv->is_model_part()) continue;
+            MeshSlicingParamsEx sp;
+            sp.trafo = to_plane * mi->get_matrix() * mv->get_matrix();
+            const std::vector<ExPolygons> cut_face = slice_mesh_ex(mv->mesh().its, std::vector<float>{0.f}, sp);
+            if (!cut_face.empty()) append(face, cut_face.front());
+        }
+        for (size_t i = 0; i < connectors.size(); ++i) {
+            const CutConnector &cc = connectors[i];
+            const Vec3d c2 = to_plane * on_cut[i];
+            const int sectors = cc.attribs.shape == CutConnectorShape::Triangle ? 3 : cc.attribs.shape == CutConnectorShape::Square ? 4 :
+                                cc.attribs.shape == CutConnectorShape::Hexagon ? 6 : 60;
+            std::vector<Vec2d> rim{Vec2d(c2.x(), c2.y())};
+            for (int k = 0; k < sectors; ++k) {
+                const double a = 2 * M_PI * k / sectors;
+                rim.emplace_back(c2.x() - std::sin(a) * cc.radius, c2.y() + std::cos(a) * cc.radius);
+            }
+            for (const Vec2d &q : rim) {
+                const Point pt = Point::new_scale(q);
+                if (std::none_of(face.begin(), face.end(), [&pt](const ExPolygon &e) { return e.contains(pt); }))
+                    throw ActionError("connector " + std::to_string(i + 1) + " is not inside the cut face (part of it would be over air or a hole); "
+                                      "the cut face spans " + vec(box.min).dump() + " to " + vec(box.max).dump() + " at most");
+            }
+            for (size_t j = 0; j < i; ++j)
+                if ((on_cut[j] - on_cut[i]).norm() < double(connectors[j].radius + cc.radius))
+                    throw ActionError("connectors " + std::to_string(j + 1) + " and " + std::to_string(i + 1) + " overlap");
+        }
     }
 
     // Cutting through paint: the tool's own question first (a box; the door hands it back to answer).
@@ -608,14 +647,14 @@ json b3d_door_actions_help()
                       "erases that kind first"}},
         json{{"do", "layers"}, {"for", "the Preview layer slider's menu: list the marks, add a pause or filament change at a layer, remove one"},
              {"args", "none: the marks; add (pause | filament | custom | template) at layer N (1 = first) or z mm, filament N, gcode; "
-                      "remove: true at layer N. Needs a sliced plate with the Preview shown once; the plate slices again"}},
+                      "remove: true at layer N. Needs a sliced plate with the Preview shown once; slice again afterwards for the change to be in the printer file"}},
         json{{"do", "cut"}, {"for", "the Cut tool: a level or tilted cut with plug or dowel connectors, then Perform cut"},
              {"args", "object, copy, z mm (level) or point [x, y, z] + normal [x, y, z]; keep_upper, keep_lower, flip_upper, "
                       "flip_lower, place_on_cut_upper (default true), place_on_cut_lower, to_parts; connectors: [{ at [x, y], "
                       "type plug | dowel, shape circle | square | hexagon | triangle, style prism | frustum, size 2.5, depth 3, "
                       "size_tolerance, depth_tolerance }]"}},
         json{{"do", "transform"}, {"for", "the Move, Rotate and Scale boxes, and Lay on face"},
-             {"args", "object, copy; lay [x, y, z]: the side facing that way goes down; rotate [x, y, z] degrees (relative); "
+             {"args", "object, copy; lay [x, y, z]: the side of the object now facing that direction goes down on the plate ([1, 0, 0]: its +x side; [0, 0, 1]: its top, upside down); rotate [x, y, z] degrees (relative); "
                       "scale % (all axes) or [x, y, z] %; size [x, y, z] mm (uniform: true keeps proportions); move [dx, dy, dz] "
                       "mm; at [x, y, z] mm as the Move box shows. null leaves an axis as it is. Applied in that order"}},
     });
@@ -632,6 +671,8 @@ json b3d_door_action(const std::string &what, const json &args, bool &handled)
         if (what == "transform") return transform(args);
     } catch (const ActionError &e) {
         throw std::runtime_error(e.what());
+    } catch (const nlohmann::json::exception &e) {
+        throw std::runtime_error(what + ": an input is the wrong kind (a number where a number goes, true/false, [x, y, z]); help { action: \"" + what + "\" } gives them");
     }
     handled = false;
     return json();
