@@ -1,0 +1,79 @@
+diff --git a/src/slic3r/GUI/AboutDialog.cpp b/src/slic3r/GUI/AboutDialog.cpp
+index 173fcc2..524950e 100644
+--- a/src/slic3r/GUI/AboutDialog.cpp
++++ b/src/slic3r/GUI/AboutDialog.cpp
+@@ -193,7 +193,14 @@ wxString CopyrightsDialog::get_html_text()
+         _L("License"),
+         _L("Bambu Studio is licensed under "),
+         "https://www.gnu.org/licenses/agpl-3.0.html",_L("GNU Affero General Public License, version 3"),
+-        _L("Bambu Studio is based on PrusaSlicer by Prusa Research, which is from Slic3r by Alessandro Ranellucci and the RepRap community"),
++        _L("Bambu Studio is based on PrusaSlicer by Prusa Research, which is from Slic3r by Alessandro Ranellucci and the RepRap community")
++#ifdef __WXWASM__
++            // (slicer-polish-1216) this browser copy: whose it is and where its source is (AGPL-3.0 section 13)
++            + ".<br/><br/>This copy, running in your web browser, is an unofficial build by Boolean3d, not made, endorsed or "
++              "supported by Bambu Lab. Its full source code, with every change we made, is at "
++              "<a href=\"https://github.com/boolean3d/slicers.wasm\">github.com/boolean3d/slicers.wasm</a>, under the same licence"
++#endif
++        ,
+         _L("Libraries"),
+         _L("This software uses open source components whose copyright and other proprietary rights belong to their respective owners"));
+ 
+@@ -329,6 +336,12 @@ AboutDialog::AboutDialog()
+     text_list.push_back(_L("Slic3r was created by Alessandro Ranellucci with the help of many other contributors."));
+     text_list.push_back(_L("Bambu Studio also referenced some ideas from Cura by Ultimaker."));
+     text_list.push_back(_L("There many parts of the software that come from community contributions, so we're unable to list them one-by-one, and instead, they'll be attributed in the corresponding code comments."));
++#ifdef __WXWASM__
++    // (slicer-polish-1216) Who made this copy: credit kept above, ours added, never in their place (AGPL-3.0 section 5).
++    text_list.push_back("This copy runs in your web browser. It is an unofficial build of Bambu Studio by Boolean3d, "
++                        "not made, endorsed or supported by Bambu Lab. Its full source code, with every change we made, "
++                        "is at github.com/boolean3d/slicers.wasm (GNU AGPL-3.0).");
++#endif
+ 
+     text_sizer->Add( 0, 0, 0, wxTOP, FromDIP(33));
+     {
+diff --git a/src/slic3r/GUI/MainFrame.cpp b/src/slic3r/GUI/MainFrame.cpp
+index ba9da6c..5e79849 100644
+--- a/src/slic3r/GUI/MainFrame.cpp
++++ b/src/slic3r/GUI/MainFrame.cpp
+@@ -3061,12 +3061,20 @@ static wxMenu* generate_help_menu()
+     append_menu_item(helpMenu, wxID_ANY, _L("Setup Wizard"), _L("Setup Wizard"), [](wxCommandEvent &) {wxGetApp().ShowUserGuide();});
+ 
+     helpMenu->AppendSeparator();
++#ifdef __WXWASM__
++    // (slicer-polish-1216) The browser copy as an app of its own (its own window, no browser bar), when the browser offers
++    // it: the page's home-bar.js keeps the browser's offer (B3D_INSTALL); this menu, not a button over the program.
++    append_menu_item(helpMenu, wxID_ANY, _L("Install as an App"), _L("Install as an App"),
++        [](wxCommandEvent&) { MAIN_THREAD_ASYNC_EM_ASM({ if (typeof B3D_INSTALL === 'function') B3D_INSTALL(); }); });
++    // No Show Configuration Folder / Show Log Folder: in a tab they open nothing (the folders live inside the browser).
++#else
+     // Open Config Folder
+     append_menu_item(helpMenu, wxID_ANY, _L("Show Configuration Folder"), _L("Show Configuration Folder"),
+         [](wxCommandEvent&) { Slic3r::GUI::desktop_open_datadir_folder(); });
+ 
+     append_menu_item(helpMenu, wxID_ANY, _L("Show Log Folder"), _L("Show Log Folder"),
+         [](wxCommandEvent&) { Slic3r::GUI::desktop_open_log_folder(); });
++#endif
+ 
+     append_menu_item(helpMenu, wxID_ANY, _L("Show Tip of the Day"), _L("Show Tip of the Day"), [](wxCommandEvent&) {
+         wxGetApp().plater()->get_dailytips()->open();
+@@ -3083,6 +3091,8 @@ static wxMenu* generate_help_menu()
+     //    [](wxCommandEvent&) {
+     //        //TODO
+     //    });
++#ifndef __WXWASM__ // (slicer-polish-1216) the browser copy is updated by its page, never by a download; the Network Test checks
++                    // Bambu Lab's cloud, which the browser copy never uses (its printer is reached at home, through the helper)
+     // Check New Version
+     append_menu_item(helpMenu, wxID_ANY, _L("Check for Update"), _L("Check for Update"),
+         [](wxCommandEvent&) {
+@@ -3099,6 +3109,11 @@ static wxMenu* generate_help_menu()
+             NetworkTestDialog dlg(wxGetApp().mainframe);
+             dlg.ShowModal();
+         });
++#else
++    append_menu_item(helpMenu, wxID_ANY, _L("Check for Presets Update"), _L("Check for Presets Update"), [](wxCommandEvent &) {
++        wxGetApp().check_config_updates_from_menu();
++    });
++#endif
+ 
+     // About
+ #ifndef __APPLE__

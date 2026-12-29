@@ -728,6 +728,146 @@ index 1995391f..6c7672e4 100644
        function quit() {
          var data = JSON.stringify({
            msg: 'quit'
+diff --git a/resources/web/guide/22/22.js b/resources/web/guide/22/22.js
+index b6bf64ee..988d2298 100644
+--- a/resources/web/guide/22/22.js
++++ b/resources/web/guide/22/22.js
+@@ -433,6 +433,11 @@ function UpdateStats()
+ 
+ function ChooseDefaultFilament()
+ {
++	// (slicer-polish-1216, Boolean3d's browser copy) "Do you want to use default filament?" Yes: the default filaments of the
++	// printers picked on the page before are ticked, then the setup goes on as the button pressed
++	// (Next or Finish) does. Each printer's default
++	// materials are full preset names ("Bambu PLA Basic @BBL X1C"); the page compared them with a row's short name
++	// ("Bambu PLA Basic"), so nothing was ticked and Yes did nothing. Each name a row stands for is compared now.
+ 	//ModelList
+ 	let pModel=$("#MachineList input:gt(0)");
+ 	let nModel=pModel.length;
+@@ -444,43 +449,32 @@ function ChooseDefaultFilament()
+ 	}	
+ 	
+ 	//DefaultMaterialList
+-	let DefaultMaterialString=new Array();
++	let DefaultMaterialArray=new Array();
+ 	let nMode=m_ProfileItem["model"].length;
+ 	for(let n=0;n<nMode;n++)
+ 	{
+ 		let OneMode=m_ProfileItem["model"][n];
+-		let ModeName=OneMode['model'];
+-        let DefaultM=OneMode['materials'];
+-		
+-		if( ModelList.indexOf(ModeName)>-1 )	
+-		{
+-			DefaultMaterialString+=OneMode['materials']+';';
+-		}
+-	}	
+-	
+-	let DefaultMaterialArray=DefaultMaterialString.split(';');
+-	//alert(DefaultMaterialString);
++		if( ModelList.indexOf(OneMode['model'])>-1 && OneMode['materials'] )
++			DefaultMaterialArray=DefaultMaterialArray.concat( OneMode['materials'].split(';').map(function(x){ return x.trim(); }) );
++	}
++	let DefaultShortArray=DefaultMaterialArray.map(function(x){ return GetFilamentShortname(x); });
+ 	
+ 	//Filament
+ 	let FilaNodes=$("#ItemBlockArea .MItem");
+     let nFilament=FilaNodes.length;
++	let nChecked=0;
+     for(let m=0;m<nFilament;m++)
+ 	{
+ 		let OneNode=FilaNodes[m];
+ 		let OneFF=OneNode.getElementsByTagName("input")[0];
+ 		$(OneFF).prop("checked",false);
+ 		
+-	    let filamentList=GetFilamentShortname(OneFF.getAttribute("filalist")); 
+-		//alert(filamentList);
+-		let filamentArray=filamentList.split(';')
+-		
++		let filamentArray=(OneFF.getAttribute("filalist") || '').split(';');
+ 		let HasModel=false;
+-		let NowFilaLength=filamentArray.length;
+-		for(let p=0;p<NowFilaLength;p++)
++		for(let p=0;p<filamentArray.length;p++)
+ 		{
+-			let NowFila=filamentArray[p];
+-		
+-			if( NowFila!='' && DefaultMaterialArray.indexOf(NowFila)>-1)
++			let NowFila=filamentArray[p].trim();
++			if( NowFila!='' && (DefaultMaterialArray.indexOf(NowFila)>-1 || DefaultShortArray.indexOf(NowFila)>-1) )
+ 			{
+ 				HasModel=true;
+ 				break;
+@@ -488,13 +482,19 @@ function ChooseDefaultFilament()
+ 		}
+ 			
+ 		if(HasModel)
++		{
+ 		    $(OneFF).prop("checked",true);
++			nChecked++;
++		}
+ 	}
+ 	
+ 	ShowNotice(0);
+-
+ 	UpdateStats();
++	// Then on, as the button that asked would have (Next or Finish)
++	if(nChecked>0 && m_GoOnAfterDefault)
++		m_GoOnAfterDefault();
+ }
++var m_GoOnAfterDefault=null;
+ 
+ function SelectAllFilament( nShow )
+ {
+@@ -574,6 +574,7 @@ function ReturnPreviewPage()
+ 
+ function GotoNetPluginPage()
+ {
++	m_GoOnAfterDefault=GotoNetPluginPage;
+ 	let bRet=ResponseFilamentResult();
+ 	
+ 	if(bRet)
+@@ -582,6 +583,7 @@ function GotoNetPluginPage()
+ 
+ function FinishGuide()
+ {
++	m_GoOnAfterDefault=FinishGuide;
+ 	let bRet=ResponseFilamentResult();
+ 	
+ 	if(bRet)	
+diff --git a/src/slic3r/GUI/AboutDialog.cpp b/src/slic3r/GUI/AboutDialog.cpp
+index f4482ee6..d67548e3 100644
+--- a/src/slic3r/GUI/AboutDialog.cpp
++++ b/src/slic3r/GUI/AboutDialog.cpp
+@@ -149,7 +149,14 @@ wxString CopyrightsDialog::get_html_text()
+         _L("License"),
+         _L("Orca Slicer is licensed under "),
+         "https://www.gnu.org/licenses/agpl-3.0.html",_L("GNU Affero General Public License, version 3"),
+-        _L("Orca Slicer is based on PrusaSlicer and BambuStudio"),
++        _L("Orca Slicer is based on PrusaSlicer and BambuStudio")
++#ifdef __WXWASM__
++            // (slicer-polish-1216) this browser copy: whose it is and where its source is (AGPL-3.0 section 13)
++            + ".<br/><br/>This copy, running in your web browser, is an unofficial build by Boolean3d, not made, endorsed or "
++              "supported by the OrcaSlicer team. Its full source code, with every change we made, is at "
++              "<a href=\"https://github.com/boolean3d/slicers.wasm\">github.com/boolean3d/slicers.wasm</a>, under the same licence"
++#endif
++        ,
+         _L("Libraries"),
+         _L("This software uses open source components whose copyright and other proprietary rights belong to their respective owners"));
+ 
+@@ -274,6 +281,12 @@ AboutDialog::AboutDialog()
+     text_list.push_back(_L("Open-source slicing stands on a tradition of collaboration and attribution. Slic3r, created by Alessandro Ranellucci and the RepRap community, laid the foundation. PrusaSlicer by Prusa Research built on that work, Bambu Studio forked from PrusaSlicer, and SuperSlicer extended it with community-driven enhancements. Each project carried the work of its predecessors forward, crediting those who came before."));
+     text_list.push_back(_L("OrcaSlicer began in that same spirit, drawing from PrusaSlicer, BambuStudio, SuperSlicer, and CuraSlicer. But it has since grown far beyond its origins — introducing advanced calibration tools, precise wall and seam control and hundreds of other features."));
+     text_list.push_back(_L("Today, OrcaSlicer is the most widely used and actively developed open-source slicer in the 3D printing community. Many of its innovations have been adopted by other slicers, making it a driving force for the entire industry."));
++#ifdef __WXWASM__
++    // (slicer-polish-1216) Who made this copy: credit kept above, ours added, never in their place (AGPL-3.0 section 5).
++    text_list.push_back("This copy runs in your web browser. It is an unofficial build of OrcaSlicer by Boolean3d, not made, "
++                        "endorsed or supported by the OrcaSlicer team. Its full source code, with every change we made, is at "
++                        "github.com/boolean3d/slicers.wasm (GNU AGPL-3.0).");
++#endif
+ 
+     text_sizer->Add( 0, 0, 0, wxTOP, FromDIP(33));
+     bool is_zh = wxGetApp().app_config->get("language") == "zh_CN";
 diff --git a/src/slic3r/GUI/BBLTopbar.cpp b/src/slic3r/GUI/BBLTopbar.cpp
 index 65fcb295..ef0d9819 100644
 --- a/src/slic3r/GUI/BBLTopbar.cpp
@@ -963,7 +1103,7 @@ index 21ca9101..34b0691d 100644
          bool hovered { false };
          bool edited  { false };
 diff --git a/src/slic3r/GUI/MainFrame.cpp b/src/slic3r/GUI/MainFrame.cpp
-index 7e7bdb04..06cd766e 100644
+index 7e7bdb04..2535b2eb 100644
 --- a/src/slic3r/GUI/MainFrame.cpp
 +++ b/src/slic3r/GUI/MainFrame.cpp
 @@ -78,6 +78,17 @@
@@ -992,6 +1132,41 @@ index 7e7bdb04..06cd766e 100644
          if (panel == m_plater) {
              if (sel == tp3DEditor) {
                  wxPostEvent(m_plater, SimpleEvent(EVT_GLVIEWTOOLBAR_3D));
+@@ -2517,9 +2529,17 @@ static wxMenu* generate_help_menu()
+     append_menu_item(helpMenu, wxID_ANY, _L("Setup Wizard"), _L("Setup Wizard"), [](wxCommandEvent &) {wxGetApp().ShowUserGuide();});
+ 
+     helpMenu->AppendSeparator();
++#ifdef __WXWASM__
++    // (slicer-polish-1216) The browser copy as an app of its own (its own window, no browser bar), when the browser offers
++    // it: the page's home-bar.js keeps the browser's offer (B3D_INSTALL); this menu, not a button over the program.
++    // No Show Configuration Folder: in a tab it opens nothing (the folder lives inside the browser).
++    append_menu_item(helpMenu, wxID_ANY, _L("Install as an App"), _L("Install as an App"),
++        [](wxCommandEvent&) { MAIN_THREAD_ASYNC_EM_ASM({ if (typeof B3D_INSTALL === 'function') B3D_INSTALL(); }); });
++#else
+     // Open Config Folder
+     append_menu_item(helpMenu, wxID_ANY, _L("Show Configuration Folder"), _L("Show Configuration Folder"),
+         [](wxCommandEvent&) { Slic3r::GUI::desktop_open_datadir_folder(); });
++#endif
+ 
+     append_menu_item(helpMenu, wxID_ANY, _L("Show Tip of the Day"), _L("Show Tip of the Day"), [](wxCommandEvent&) {
+         wxGetApp().plater()->get_dailytips()->open();
+@@ -2531,6 +2551,8 @@ static wxMenu* generate_help_menu()
+     //    [](wxCommandEvent&) {
+     //        //TODO
+     //    });
++#ifndef __WXWASM__ // (slicer-polish-1216) the browser copy is updated by its page, never by a download; the Network Test checks
++                    // the makers' clouds, which the browser copy never uses
+     // Check New Version
+     append_menu_item(helpMenu, wxID_ANY, _L("Check for Updates"), _L("Check for Updates"),
+         [](wxCommandEvent&) {
+@@ -2543,6 +2565,7 @@ static wxMenu* generate_help_menu()
+             NetworkTestDialog dlg(wxGetApp().mainframe);
+             dlg.ShowModal();
+         });
++#endif
+ 
+     // About
+ #ifndef __APPLE__
 diff --git a/src/slic3r/GUI/Preferences.cpp b/src/slic3r/GUI/Preferences.cpp
 index 1a52f886..b6e05cdc 100644
 --- a/src/slic3r/GUI/Preferences.cpp

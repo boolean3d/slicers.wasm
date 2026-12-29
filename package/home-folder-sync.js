@@ -214,25 +214,32 @@ var b3dAccountModels = (function () {
 var b3dBackup = (function () {
   var ROOT = /^\/tmp\/\w+_model\//;
   function folderOf(p) { var m = /^(\/tmp\/\w+_model\/[^/]+\/[^/]+)\//.exec(p); return m ? m[1] : null; }
-  /** files: path -> {mtime}; owners: folder -> tab id; live: tab ids still open.
+  /** files: path -> {mtime}; owners: folder -> tab id; live: tab ids still open; how: {from, asked} (slicer-polish-1216):
+   *  from = the id of this browser tab's page before a reload (its own work comes back: only its folders are offered),
+   *  asked = a new tab opened for something (a printer, a file: the site's Open in slicer): nothing is offered, the
+   *  printer asked for stays. A plain new tab (a bookmark, the slicer site) offers the newest closed project, as before.
    *  -> {folder: the one to offer or null, back: [paths to put back], drop: [paths to forget], dropOwners: [folders]} */
-  function plan(files, owners, live) {
+  function plan(files, owners, live, how) {
+    how = how || {};
     var folders = {};
     Object.keys(files).forEach(function (p) {
       var f = folderOf(p); if (!f) return;
       (folders[f] = folders[f] || { paths: [], project: 0 }).paths.push(p);
       if (p === f + '/.3mf') folders[f].project = +files[p].mtime || 1;
     });
-    var best = null;
+    var best = null, newest = null;
     Object.keys(folders).forEach(function (f) {
-      if (live[owners[f]]) return;
-      if (folders[f].project && (!best || folders[f].project > folders[best].project)) best = f;
+      if (live[owners[f]] || !folders[f].project) return;
+      if (!newest || folders[f].project > folders[newest].project) newest = f;
+      var mine = how.from ? owners[f] === how.from : !how.asked;
+      if (mine && (!best || folders[f].project > folders[best].project)) best = f;
     });
+    // Kept: the one offered, and the newest closed project (a tab opened for something leaves it for a plain open).
     var out = { folder: best, back: [], drop: [], dropOwners: [] };
     Object.keys(folders).forEach(function (f) {
       if (live[owners[f]]) return;
       if (f === best) out.back = folders[f].paths.filter(function (p) { return !/\/lock\.txt$/.test(p); });
-      else { out.drop = out.drop.concat(folders[f].paths); out.dropOwners.push(f); }
+      else if (f !== newest) { out.drop = out.drop.concat(folders[f].paths); out.dropOwners.push(f); }
     });
     Object.keys(owners).forEach(function (f) { if (!folders[f] && !live[owners[f]]) out.dropOwners.push(f); });
     return out;
@@ -390,6 +397,18 @@ var b3dBackup = (function () {
   // A reload starts the new page before the old one's lock is let go, so a page also marks itself closed as it goes
   // (pagehide; a page kept in the back-forward cache takes the mark off when it comes back).
   var CLOSED = 'b3d-tab-closed:' + APP + ':';
+  // Which unsaved project this start may offer (b3dBackup.plan's `how`, slicer-polish-1216; his walk 12-16: the X1C's
+  // slicer offered the H2S plate of a closed tab, and Restore turned the X1C tab into the H2S). Read now: the address
+  // loses url/name (open-part-from-link.js) before the program starts.
+  //   from   this browser tab's page before a reload (sessionStorage lives as long as the tab): its own work comes back
+  //   asked  a new tab the site opened for something: a printer (b3d-machine, b3d-vendor, b3d-start), a file (url,
+  //          project, open, part, link, share): it starts on what was asked, nothing else is offered
+  var HOW = (function () {
+    var q = new URLSearchParams(location.search), key = 'b3d-backup-tab:' + APP, from = null;
+    try { from = sessionStorage.getItem(key); sessionStorage.setItem(key, TAB); } catch (e) { /* no storage: a new tab */ }
+    var asked = ['b3d-machine', 'b3d-vendor', 'b3d-start', 'url', 'project', 'open', 'part', 'link', 'share'].some(function (k) { return q.has(k); });
+    return { from: from, asked: asked };
+  })();
   try { if (navigator.locks) navigator.locks.request('b3d-tab:' + APP + ':' + TAB, function () { return new Promise(function () {}); }); } catch (e) { /* no locks */ }
   addEventListener('pagehide', function () { try { localStorage.setItem(CLOSED + TAB, String(Date.now())); } catch (e) { /* no storage */ } });
   addEventListener('pageshow', function (e) { if (e.persisted) try { localStorage.removeItem(CLOSED + TAB); } catch (x) { /* no storage */ } });
@@ -434,7 +453,7 @@ var b3dBackup = (function () {
     var FS = Module.FS, files, owners;
     return bopen().then(function (d) { bdb = d; return Promise.all([ball('files'), ball('owners'), liveTabs()]); }).then(function (r) {
       files = r[0]; owners = r[1];
-      var p = b3dBackup.plan(files, owners, r[2]), bytes = 0;
+      var p = b3dBackup.plan(files, owners, r[2], HOW), bytes = 0;
       p.back.forEach(function (a) {
         var f = files[a];
         try {
@@ -453,6 +472,7 @@ var b3dBackup = (function () {
         } catch (e) { console.error('b3d backup: settings file: ' + e); }
         console.log('b3d backup: unsaved project put back (' + p.back.length + ' files, ' + (bytes / 1e6).toFixed(2) + ' MB) from ' + p.folder);
       }
+      else if (HOW.from || HOW.asked) console.log('b3d backup: nothing offered (' + (HOW.from ? 'a reload of a tab with no unsaved project' : 'opened for a printer or a file') + ')');
       if (p.drop.length || p.dropOwners.length) console.log('b3d backup: dropped ' + p.dropOwners.length + ' older backups');
       var mine = {}; if (p.folder) mine[p.folder] = TAB;
       return Promise.all([bwrite('files', {}, p.drop), bwrite('owners', mine, p.dropOwners)]);

@@ -101,6 +101,7 @@ private:
 
     int m_elementId = 0;
     wxRect m_lastRect;
+    wxRect m_lastVis;   // the part of m_lastRect its parents show (in the view)
     bool m_lastShown = false;
     bool m_busy = false;
     wxString m_url, m_title;

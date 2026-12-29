@@ -49,7 +49,7 @@ static std::map<int, wxWebViewWasm*> gs_views;
 extern "C" {
     int   wxpage_wv_setup();
     void  wxpage_wv_create(int id, int tlwId);
-    void  wxpage_wv_set_rect(int id, int tlwId, int x, int y, int w, int h, int shown);
+    void  wxpage_wv_set_rect(int id, int tlwId, int x, int y, int w, int h, int shown, int vx, int vy, int vw, int vh);
     // 1 if url is a page of another site: it opens in a new tab, not in the web view
     int   wxpage_wv_open_outside(const char *url);
     void  wxpage_wv_load(int id, const char *url, const char *user, const char *password);
@@ -142,14 +142,29 @@ void wxWebViewWasm::SyncElement()
     wxTopLevelWindow *tlw = wxDynamicCast(wxGetTopLevelParent(this), wxTopLevelWindow);
     if (!tlw)
         return;
-    wxPoint origin = ClientToScreen(wxPoint(0, 0)) - tlw->GetScreenPosition();
+    const wxPoint at = tlw->GetScreenPosition();
+    wxPoint origin = ClientToScreen(wxPoint(0, 0)) - at;
     wxRect rect(origin, GetClientSize());
-    bool shown = IsShownOnScreen();
-    if (rect == m_lastRect && shown == m_lastShown)
+    // Only the part every parent shows, as a desktop child window is clipped by its parents: a view in a scrolled panel
+    // (Bambu Studio's Device page: its Control and AMS panels are web views in the status panel, which scrolls when
+    // the window is narrow) reached past the window's edge and over the panels next to it.
+    wxRect vis = rect;
+    for (wxWindow *p = GetParent(); p && !vis.IsEmpty(); p = p->GetParent())
+    {
+        vis.Intersect(wxRect(p->ClientToScreen(wxPoint(0, 0)) - at, p->GetClientSize()));
+        if (p == tlw)
+            break;
+    }
+    if (!vis.IsEmpty())
+        vis.Offset(-rect.x, -rect.y);
+    bool shown = IsShownOnScreen() && !vis.IsEmpty();
+    if (rect == m_lastRect && vis == m_lastVis && shown == m_lastShown)
         return;
     m_lastRect = rect;
+    m_lastVis = vis;
     m_lastShown = shown;
-    wxpage_wv_set_rect(m_elementId, tlw->GetCSSId(), rect.x, rect.y, rect.width, rect.height, shown);
+    wxpage_wv_set_rect(m_elementId, tlw->GetCSSId(), rect.x, rect.y, rect.width, rect.height, shown,
+                       vis.x, vis.y, vis.width, vis.height);
 }
 
 void wxWebViewWasm::DoMoveWindow(int x, int y, int width, int height)

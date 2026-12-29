@@ -1,8 +1,9 @@
 // home-bar.js: the few buttons of ours over every program in a tab (Bambu Studio, OrcaSlicer, PrusaSlicer, the brand
 // slicers, KiCad). Since 11-25 (slicer-feel-1125) there is no row of ours above the program: the program gets the whole
 // height, and our buttons sit in the empty right end of the program's own top bar (no program draws anything there in a
-// tab: its window buttons are gone), in a small dark corner: Install as an app (only when the browser offers it), Full
-// screen (one press; again to leave), and the house back to Boolean3d's Home. Our presses never reach the program.
+// tab: its window buttons are gone), in a small dark corner: Full screen (one press; again to leave) and the house back to
+// Boolean3d's Home. Our presses never reach the program. Install as an app is in the program's own Help menu (Bambu
+// Studio; slicer-polish-1216, his walk 12-16: not a button in prime space): it calls B3D_INSTALL() below.
 // It also shows the program's end: if the program ever ends (a crash, an abort), the tab shows "<program> closed" and one
 // button, Reopen, which loads the same address again (the same file), never a blank page.
 //
@@ -100,9 +101,7 @@
   home.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
     + 'stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>';
 
-  // Install as an app (an app window of its own, no browser bar: more height): only while the browser offers it.
   var ICONS = {
-    install: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
     full: '<path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/>',
     unfull: '<path d="M9 4v5H4"/><path d="M15 4v5h5"/><path d="M9 20v-5H4"/><path d="M15 20v-5h5"/>',
   };
@@ -116,16 +115,30 @@
     b.innerHTML = svg(icon);
     return b;
   }
-  var install = tool('install', 'Install as an app', ICONS.install);
-  install.style.display = 'none';
+  // Install as an app (an app window of its own, no browser bar: more height): the browser's offer is kept here, and the
+  // program's Help > Install as an App asks for it (B3D_INSTALL). Without an offer, one line says why.
   var offered = null;
-  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); offered = e; install.style.display = ''; });
-  window.addEventListener('appinstalled', function () { offered = null; install.style.display = 'none'; });
-  install.addEventListener('click', function () {
-    if (!offered) return;
-    var o = offered; offered = null; install.style.display = 'none';
-    o.prompt();
-  });
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); offered = e; shown(); });
+  window.addEventListener('appinstalled', function () { offered = null; shown(); });
+  // Programs whose Help menu has the item (Bambu Studio and OrcaSlicer since slicer-polish-1216); the others keep the corner button
+  // until their next build carries the menu item.
+  var MENU_INSTALL = ['bambu', 'orca'];
+  var app = (location.pathname.split('/')[1] || '').replace(/[^\w-]/g, '');
+  var install = null;
+  if (MENU_INSTALL.indexOf(app) < 0) {
+    install = tool('install', 'Install as an app', '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>');
+    install.style.display = 'none';
+    install.addEventListener('click', function () { if (offered) window.B3D_INSTALL(); });
+  }
+  function shown() { if (install) install.style.display = offered ? '' : 'none'; }
+  window.B3D_INSTALL = function () {
+    if (offered) { var o = offered; offered = null; shown(); try { o.prompt(); } catch (e) { /* the browser refused */ } return 'asked'; }
+    var why = (window.matchMedia && matchMedia('(display-mode: standalone)').matches)
+      ? 'This is already the installed app.'
+      : 'This browser does not offer to install this page right now. In Chrome or Edge: the install button at the right end of the address bar, or the browser menu > Install.';
+    if (window.Module && Module.b3dNotice) Module.b3dNotice(why, 'note', { label: 'OK' }); else alert(why);
+    return 'not offered';
+  };
   // Full screen: the whole screen for the program, one press; the same button (or Esc) leaves it.
   var full = tool('fullscreen', 'Full screen', ICONS.full);
   function fullShown() {
@@ -146,7 +159,7 @@
   // it is full screen (asked once; outside full screen the browser keeps them). Esc still leaves full screen.
   if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock(['KeyN', 'KeyW', 'KeyT', 'Tab', 'PageUp', 'PageDown']).catch(function () {});
   if (!document.documentElement || !document.documentElement.requestFullscreen) full.style.display = 'none';
-  bar.appendChild(install);
+  if (install) bar.appendChild(install);
   bar.appendChild(full);
   bar.appendChild(home);
 
