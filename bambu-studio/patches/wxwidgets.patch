@@ -10480,10 +10480,22 @@ index 65564d1..fa367b7 100644
  #endif
  
 diff --git a/src/aui/framemanager.cpp b/src/aui/framemanager.cpp
-index 246a89e..725f940 100644
+index 246a89e..138cd22 100644
 --- a/src/aui/framemanager.cpp
 +++ b/src/aui/framemanager.cpp
-@@ -3938,9 +3938,11 @@ void wxAuiManager::Repaint(wxDC* dc)
+@@ -774,7 +774,10 @@ unsigned int wxAuiManager::GetFlags() const
+ 
+ // With Core Graphics on Mac or GTK 3, it's not possible to show sash feedback,
+ // so we'll always use live update instead.
+-#if defined(__WXMAC__) || defined(__WXGTK3__)
++// wxWASM: the browser canvas has no XOR (SetLogicalFunction is ignored), so the
++// sash feedback DrawResizeHint() paints is never erased by drawing it again: each
++// mouse move during a drag would leave one more grey bar on the frame.
++#if defined(__WXMAC__) || defined(__WXGTK3__) || defined(__WXWASM__)
+     #define wxUSE_AUI_LIVE_RESIZE_ALWAYS 1
+ #else
+     #define wxUSE_AUI_LIVE_RESIZE_ALWAYS 0
+@@ -3938,9 +3941,11 @@ void wxAuiManager::Repaint(wxDC* dc)
  
      // if the frame has a toolbar, the client area
      // origin will not be (0,0).
@@ -10495,7 +10507,7 @@ index 246a89e..725f940 100644
  
      // render all the items
      Render(dc);
-@@ -4099,9 +4101,11 @@ void wxAuiManager::UpdateButtonOnScreen(wxAuiDockUIPart* button_ui_part,
+@@ -4099,9 +4104,11 @@ void wxAuiManager::UpdateButtonOnScreen(wxAuiDockUIPart* button_ui_part,
  
      // if the frame has a toolbar, the client area
      // origin will not be (0,0).
@@ -11618,6 +11630,19 @@ index 28393d3..b04cf8f 100644
  }
  
  // ----------------------------------------------------------------------------
+diff --git a/src/generic/splitter.cpp b/src/generic/splitter.cpp
+index 077c991..3ea08ae 100644
+--- a/src/generic/splitter.cpp
++++ b/src/generic/splitter.cpp
+@@ -76,6 +76,8 @@ static bool IsLive(wxSplitterWindow* wnd)
+     // dragging is finished
+ #if defined( __WXMAC__ ) && defined(TARGET_API_MAC_OSX) && TARGET_API_MAC_OSX == 1
+     return true; // Mac can't paint outside paint event - always need live mode
++#elif defined(__WXWASM__)
++    return true; // wxWASM: no XOR on the canvas, the wxINVERT sash tracker would never be erased
+ #else
+     return wnd->HasFlag(wxSP_LIVE_UPDATE);
+ #endif
 diff --git a/src/generic/stattextg.cpp b/src/generic/stattextg.cpp
 index 022dcbf..085adef 100644
 --- a/src/generic/stattextg.cpp
