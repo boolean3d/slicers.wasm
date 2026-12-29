@@ -58,6 +58,46 @@ static Vec3d dot_of(const ModelObject &o, const b3d_door::Embossed &e, const Vec
     return sum / std::max(n, 1);
 }
 
+// The Cut tool's cut id step before a cut (GLGizmoAdvancedCut.cpp update_object_cut_id, a GUI file the native
+// libslic3r build has not): its lines, so the cut here runs as the door runs it.
+static void update_cut_id(CutObjectBase &cut_id, ModelObjectCutAttributes attributes, const int dowels_count)
+{
+    if (!attributes.has(ModelObjectCutAttribute::KeepUpper) || !attributes.has(ModelObjectCutAttribute::KeepLower) || attributes.has(ModelObjectCutAttribute::InvalidateCutInfo))
+        return;
+    if (cut_id.id().invalid()) cut_id.init();
+    int n = -1;
+    if (attributes.has(ModelObjectCutAttribute::KeepUpper)) n++;
+    if (attributes.has(ModelObjectCutAttribute::KeepLower)) n++;
+    if (attributes.has(ModelObjectCutAttribute::CreateDowels)) n += dowels_count;
+    if (n > 0) cut_id.increase_check_sum(size_t(n));
+}
+
+/** The door's cut, as tool_cut runs it, minus the plater: the pieces' heights and their volumes by kind. */
+struct Piece { double height; int parts, negatives, connectors; };
+static std::vector<Piece> door_cut(ModelObject &mo, double z, const nlohmann::json &connectors, b3d_door::CutBoxes boxes = {})
+{
+    const Vec3d center(10, 10, z), normal(0, 0, 1);
+    int dowels = 0;
+    const CutConnectors cc = b3d_door::cut_connectors(mo, 0, center, normal, connectors, dowels);
+    mo.cut_connectors = cc;
+    if (!cc.empty()) mo.apply_cut_connectors("Connector");
+    const ModelObjectCutAttributes attributes = b3d_door::cut_attributes(boxes, !cc.empty(), dowels, mo.cut_id.id().invalid());
+    update_cut_id(mo.cut_id, attributes, dowels);
+    std::vector<Piece> out;
+    b3d_door::cut_with_plane(mo, 0, center, normal, attributes, [&](const ModelObjectPtrs &made) {
+        for (const ModelObject *o : made) {
+            Piece p{o->instance_bounding_box(0).size().z(), 0, 0, 0};
+            for (const ModelVolume *v : o->volumes) {
+                if (v->is_model_part()) ++p.parts;
+                if (v->is_negative_volume()) ++p.negatives;
+                if (v->is_cut_connector()) ++p.connectors;
+            }
+            out.push_back(p);
+        }
+    });
+    return out;
+}
+
 int main(int argc, char **argv)
 {
     const std::string fonts = argc > 1 ? argv[1] : "";
@@ -130,6 +170,65 @@ int main(int argc, char **argv)
         std::printf("     text AB on top: x %.3f..%.3f y %.3f..%.3f z %.3f..%.3f, %zu triangles\n", b.min.x(), b.max.x(), b.min.y(), b.max.y(), b.min.z(), b.max.z(), e.mesh.its.indices.size());
         CHECK(!e.mesh.its.indices.empty() && near(b.size().x(), 15) && near(b.center().x(), 10, 0.3) && near(b.center().y(), 10, 1.5), "text AB, 15 mm wide, on the middle of the top");
         CHECK(near(b.max.z(), 20.6 - 0.015, 0.005), "raised 0.6 mm");
+    }
+    {
+        // paint, as the painting tools paint a 20 mm cube (12 triangles)
+        Model m; ModelObject *o = cube(m);
+        b3d_door::PaintAsk a; a.kind = "supports"; a.rule = "overhang"; a.angle = 30;
+        auto p = b3d_door::paint_object(*o, 0, a, nullptr);
+        CHECK(p.updated && p.faces == 2, "supports on overhangs past 30 degrees: the 2 triangles of the bottom only");
+        b3d_door::PaintAsk s; s.kind = "seam"; s.rule = "all";
+        CHECK(b3d_door::paint_object(*o, 0, s, nullptr).faces == 12 && o->is_seam_painted(), "seam on every face: all 12");
+        b3d_door::PaintAsk c; c.kind = "colour"; c.state = EnforcerBlockerType(2); c.filaments = 4; c.fill = "smart"; c.fill_angle = 30;
+        const b3d_door::BrushHit h = b3d_door::brush_hit(*o, 0, Vec3d(10, 10, 20));
+        CHECK(h.volume == 0 && h.dist < 1e-3, "the brush at the top's middle touches the part there");
+        p = b3d_door::paint_object(*o, 0, c, &h);
+        CHECK(p.faces == 2 && o->is_mm_painted(), "smart fill from the top in filament 2: the top's 2 triangles, not the sides past 30 degrees");
+        b3d_door::PaintAsk dab = c; dab.fill.clear(); dab.radius = 2; dab.clear = true;
+        p = b3d_door::paint_object(*o, 0, dab, &h);
+        CHECK(p.faces > 2, "one dab of a 2 mm brush splits the top's triangles under it into smaller ones painted");
+        b3d_door::PaintAsk band = c; band.fill.clear(); band.rule = "height"; band.z_from = 5; band.z_to = 10; band.clear = true;
+        p = b3d_door::paint_object(*o, 0, band, nullptr);
+        CHECK(p.updated && p.faces > 0, "a height band 5 to 10 mm paints the sides there");
+        b3d_door::PaintAsk erase = a; erase.rule.clear(); erase.clear = true; erase.state = EnforcerBlockerType::NONE;
+        p = b3d_door::paint_object(*o, 0, erase, nullptr);
+        CHECK(p.updated && !o->is_fdm_support_painted(), "clear: the support paint is gone");
+    }
+    {
+        // cut, as the Cut tool cuts the cube level at 10 mm
+        Model m; ModelObject *o = cube(m);
+        CHECK(b3d_door::cut_misses(o->instance_bounding_box(0), Vec3d(10, 10, 25), Vec3d(0, 0, 1)), "a plane above the cube misses it");
+        CHECK(b3d_door::cut_misses(o->instance_bounding_box(0), Vec3d(10, 10, 20), Vec3d(0, 0, 1)), "a plane on its top face cuts nothing off");
+        auto pieces = door_cut(*o, 10, nlohmann::json::array());
+        CHECK(pieces.size() == 2 && near(pieces[0].height, 10) && near(pieces[1].height, 10), "two halves, 10 mm each");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        auto pieces = door_cut(*o, 10, nlohmann::json::parse(R"([{ "at": [10, 10], "type": "plug", "size": 5, "depth": 4 }])"));
+        int connectors = 0, negatives = 0;
+        for (const Piece &p : pieces) { connectors += p.connectors; negatives += p.negatives; }
+        std::printf("     plug: %zu pieces, %d connector volumes, %d negative\n", pieces.size(), connectors, negatives);
+        CHECK(pieces.size() == 2 && connectors >= 2, "a plug in the middle: two halves, the plug on one and its hole in the other");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        auto pieces = door_cut(*o, 10, nlohmann::json::parse(R"([{ "at": [6, 10], "type": "dowel" }, { "at": [14, 10], "type": "dowel" }])"));
+        std::printf("     two dowels: %zu pieces\n", pieces.size());
+        CHECK(pieces.size() == 4, "two dowels: two halves and the two pins of their own");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        auto refused = [&](const char *list, const char *words) {
+            int d = 0;
+            try { b3d_door::cut_connectors(*o, 0, Vec3d(10, 10, 10), Vec3d(0, 0, 1), nlohmann::json::parse(list), d); }
+            catch (const std::exception &e) { return std::string(e.what()).find(words) != std::string::npos; }
+            return false;
+        };
+        CHECK(refused(R"([{ "at": [30, 30] }])", "not inside the cut face"), "a connector off the cut face is refused");
+        CHECK(refused(R"([{ "at": [19, 10], "size": 4 }])", "not inside the cut face"), "a connector hanging over the edge is refused");
+        CHECK(refused(R"([{ "at": [10, 10], "depth": 15 }])", "does not fit"), "a plug deeper than the half is refused");
+        CHECK(refused(R"([{ "at": [10, 10] }, { "at": [11, 10] }])", "overlap"), "two connectors on one another are refused");
+        CHECK(refused(R"([{ "at": [10, 10], "type": "dowel", "style": "frustum" }])", "frustum for a plug"), "a frustum dowel is refused, as the tool greys it out");
     }
     std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed ? 1 : 0;

@@ -23,8 +23,8 @@ test('OrcaSlicer builds the very same door as Bambu Studio', () => {
   assert.match(cmake, /::b3d_door_started\(\); \/\/ b3d/, 'start-up tells the door it is done, as in Bambu Studio');
 });
 
-/** The door's table, as written: each row's name. */
-const table = () => [...CPP.slice(CPP.indexOf('static const std::vector<Action> table')).matchAll(/^ {8}\{"([a-z_]+)", "([^"]+)"/gm)].map((m) => ({ name: m[1], about: m[2] }));
+/** The door's table as Bambu Studio builds it: each row's name (OrcaSlicer's own wording of a row, in #else, set aside). */
+const table = () => [...CPP.slice(CPP.indexOf('static const std::vector<Action> table')).replace(/\n#else\n[\s\S]*?\n#endif\n/g, '\n').matchAll(/^ {8}\{"([a-z_]+)", "([^"]+)"/gm)].map((m) => ({ name: m[1], about: m[2] }));
 
 test('every action is one row of the door\'s table, said in words, and help reads that table', () => {
   const rows = table();

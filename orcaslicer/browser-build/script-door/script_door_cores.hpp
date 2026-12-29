@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <regex>
@@ -24,6 +25,10 @@
 #include "libslic3r/NSVGUtils.hpp"
 #include "libslic3r/TextConfiguration.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleSelector.hpp"
+#include "libslic3r/CutUtils.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
+#include <nlohmann/json.hpp>
 
 namespace b3d_door {
 using namespace Slic3r;
@@ -169,6 +174,240 @@ inline Embossed emboss_on(EmbossShape &shape, double depth, bool is_outside, con
     }
     tr = tr * Eigen::Scaling(k, k, 1.);
     return Embossed{std::move(mesh), instance.inverse() * tr, w * k, h * k};
+}
+
+
+// ---- paint: the painting tools' own TriangleSelector calls on an object's parts ----------------------------------
+
+/** What the brush is asked to do (door paint with kind). */
+struct PaintAsk {
+    std::string kind;                         // supports, seam, colour
+    EnforcerBlockerType state = EnforcerBlockerType::ENFORCER;
+    std::string rule;                         // overhang, all, height, or none
+    float angle = 30.f, overhangs_only = 0.f, radius = 1.f, fill_angle = 30.f;
+    double z_from = 0, z_to = 0;
+    bool clear = false;
+    std::string fill;                         // smart, or none: the round brush
+    size_t filaments = 1;                     // the plate's filaments (colour painting reads its states with them)
+};
+
+/** The place on a part nearest to `where` (plate mm): what the brush touches there. volume -1: no part. */
+struct BrushHit { int volume = -1; int facet = -1; Vec3f point = Vec3f::Zero(); double dist = 1e30; };
+inline BrushHit brush_hit(const ModelObject &mo, int copy, const Vec3d &where)
+{
+    BrushHit hit;
+    const Transform3d inst = mo.instances[copy]->get_matrix();
+    int vi = -1;
+    for (const ModelVolume *mv : mo.volumes) {
+        ++vi;
+        if (!mv->is_model_part()) continue;
+        const Transform3d trafo = inst * mv->get_matrix();
+        const indexed_triangle_set &its = mv->mesh().its;
+        const auto tree = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(its.vertices, its.indices);
+        const Vec3f local = (trafo.inverse() * where).cast<float>();
+        size_t facet = 0; Vec3f on;
+        const float d2 = AABBTreeIndirect::squared_distance_to_indexed_triangle_set(its.vertices, its.indices, tree, local, facet, on);
+        if (d2 < 0) continue;
+        const double d = ((trafo * on.cast<double>()) - where).norm();
+        if (d < hit.dist) { hit.volume = vi; hit.facet = int(facet); hit.point = on; hit.dist = d; }
+    }
+    return hit;
+}
+
+inline FacetsAnnotation &facets_of(ModelVolume &mv, const std::string &kind)
+{
+    return kind == "supports" ? mv.supported_facets : kind == "seam" ? mv.seam_facets : mv.mmu_segmentation_facets;
+}
+
+/**
+ * Paints the object's parts as the tools do: a rule (GLGizmoFdmSupports::select_facets_by_angle for overhangs, every
+ * face, the Color painting tool's Height range brush) and/or the region at `hit` (smart fill, or one dab of the
+ * sphere brush, GLGizmoPainterBase), written back as the tools' update_model_object() writes it.
+ * -> the faces now carrying that paint, and whether anything changed.
+ */
+struct Painted { size_t faces = 0; bool updated = false; };
+inline Painted paint_object(ModelObject &mo, int copy, const PaintAsk &a, const BrushHit *hit)
+{
+    Painted out;
+    const ModelInstance *mi = mo.instances[copy];
+    const Transform3d inst = mi->get_matrix(), inst_nt = mi->get_matrix(true);
+    const TriangleSelector::ClippingPlane no_clip;
+    const bool colour = a.kind == "colour";
+    int vi = -1;
+    for (ModelVolume *mv : mo.volumes) {
+        ++vi;
+        if (!mv->is_model_part()) continue;
+        const Transform3d trafo = inst * mv->get_matrix(), trafo_nt = inst_nt * mv->get_matrix(true);
+        FacetsAnnotation &fa = facets_of(*mv, a.kind);
+        TriangleSelector ts(mv->mesh());
+        if (colour) ts.deserialize(fa.get_data(), true, EnforcerBlockerType(std::min(a.filaments, size_t(EnforcerBlockerType::ExtruderMax))));
+        else ts.deserialize(fa.get_data(), true);
+        if (a.clear) ts.reset();
+        const indexed_triangle_set &its = mv->mesh().its;
+        if (a.rule == "overhang") {
+            const float threshold = (float(M_PI) / 180.f) * a.angle;
+            const Vec3f down  = (trafo_nt.inverse() * (-Vec3d::UnitZ())).cast<float>().normalized();
+            const Vec3f limit = (trafo_nt.inverse() * Vec3d(std::sin(threshold), 0, -std::cos(threshold))).cast<float>().normalized();
+            const float dot_limit = limit.dot(down);
+            int i = 0;
+            for (const stl_triangle_vertex_indices &face : its.indices) {
+                if (its_face_normal(its, face).dot(down) > dot_limit) ts.set_facet(i, a.state);
+                ++i;
+            }
+        } else if (a.rule == "all") {
+            for (int i = 0; i < int(its.indices.size()); ++i) ts.set_facet(i, a.state);
+        } else if (a.rule == "height") {
+            // With this cursor select_patch itself starts from every face in the band, so the start face is not used.
+            const Vec3f camera = (trafo.inverse() * (trafo * Vec3d::Zero() + Vec3d(0, 0, 1000))).cast<float>();
+            auto cursor = TriangleSelector::SinglePointCursor::cursor_factory(float(a.z_from), camera, float(a.z_to - a.z_from), trafo, no_clip);
+            ts.select_patch(0, std::move(cursor), a.state, trafo_nt, true, a.overhangs_only);
+        }
+        if (hit && vi == hit->volume) {
+            if (a.fill == "smart") {
+                ts.seed_fill_select_triangles(hit->point, hit->facet, trafo_nt, no_clip, a.fill_angle, a.overhangs_only, true);
+                ts.seed_fill_apply_on_triangles(a.state);
+            } else {
+                const Vec3f camera = (trafo.inverse() * (trafo * hit->point.cast<double>() + Vec3d(0, 0, 1000))).cast<float>();
+                auto cursor = TriangleSelector::SinglePointCursor::cursor_factory(hit->point, camera, a.radius, TriangleSelector::SPHERE, trafo, no_clip);
+                ts.select_patch(hit->facet, std::move(cursor), a.state, trafo_nt, true, a.overhangs_only);
+            }
+        }
+        if (a.state != EnforcerBlockerType::NONE) out.faces += size_t(ts.num_facets(a.state));
+        out.updated |= fa.set(ts);
+    }
+    return out;
+}
+
+// ---- cut: the Cut tool's plane, connectors and Perform cut ------------------------------------------------------
+
+/** The plane's turn: the tool's level plane (normal +z) turned to `normal`. */
+inline Transform3d cut_rotation(const Vec3d &normal) { return Transform3d(Eigen::Quaterniond::FromTwoVectors(Vec3d::UnitZ(), normal)); }
+
+/** True when every corner of the copy's box is on one side of the plane (or on it): the cut takes nothing off. */
+inline bool cut_misses(const BoundingBoxf3 &box, const Vec3d &center, const Vec3d &normal)
+{
+    int above = 0, below = 0;
+    for (int i = 0; i < 8; ++i) {
+        const Vec3d c((i & 1) ? box.max.x() : box.min.x(), (i & 2) ? box.max.y() : box.min.y(), (i & 4) ? box.max.z() : box.min.z());
+        const double d = normal.dot(c - center);
+        if (d > 0.01) ++above; else if (d < -0.01) ++below;
+    }
+    return above == 0 || below == 0;
+}
+
+/**
+ * The connectors as the tool's Connectors mode adds them on the cut ({ at [x, y] plate mm, type, shape, style, size,
+ * depth, size_tolerance, depth_tolerance }), set as GLGizmoAdvancedCut::apply_connectors_in_model sets them, and
+ * refused where the tool refuses them (is_outside_of_cut_contour, its outside-the-box check, is_conflict_for_connector).
+ */
+inline CutConnectors cut_connectors(const ModelObject &mo, int copy, const Vec3d &center, const Vec3d &normal, const nlohmann::json &list, int &dowels)
+{
+    auto mm = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return std::string(b); };
+    const ModelInstance *mi = mo.instances[copy];
+    const BoundingBoxf3 box = mo.instance_bounding_box(size_t(copy));
+    const Transform3d rotate_m = cut_rotation(normal);
+    CutConnectors connectors;
+    std::vector<Vec3d> on_cut; // each connector's centre on the cut, plate mm
+    dowels = 0;
+    for (const nlohmann::json &c : list) {
+        const std::string type = c.value("type", "plug"), style = c.value("style", "prism"), shape = c.value("shape", "circle");
+        CutConnectorAttributes attribs;
+        if (type == "plug") attribs.type = CutConnectorType::Plug;
+        else if (type == "dowel") attribs.type = CutConnectorType::Dowel;
+        else throw std::runtime_error("a connector's type is plug or dowel");
+        if (style == "prism") attribs.style = CutConnectorStyle::Prizm;
+        else if (style == "frustum" && attribs.type == CutConnectorType::Plug) attribs.style = CutConnectorStyle::Frustum;
+        else throw std::runtime_error("a connector's style is prism, or frustum for a plug (the tool greys it out for a dowel)");
+        if (shape == "circle") attribs.shape = CutConnectorShape::Circle;
+        else if (shape == "square") attribs.shape = CutConnectorShape::Square;
+        else if (shape == "hexagon") attribs.shape = CutConnectorShape::Hexagon;
+        else if (shape == "triangle") attribs.shape = CutConnectorShape::Triangle;
+        else throw std::runtime_error("a connector's shape is circle, square, hexagon or triangle");
+        // The tool's Size and Depth boxes and their tolerances (GLGizmoAdvancedCut.hpp: 2.5, 3, 0.1 and 0.1).
+        const float size = c.value("size", 2.5f), depth = c.value("depth", 3.f);
+        const float size_tol = c.value("size_tolerance", CUT_TOLERANCE), depth_tol = c.value("depth_tolerance", CUT_TOLERANCE);
+        if (size <= 0 || depth <= 0) throw std::runtime_error("a connector's size and depth are above 0");
+        if (!c.contains("at") || !c["at"].is_array() || c["at"].size() < 2) throw std::runtime_error("a connector needs at: [x, y] on the cut (plate mm)");
+        Vec3d w(c["at"][0].get<double>(), c["at"][1].get<double>(), c["at"].size() > 2 ? c["at"][2].get<double>() : center.z());
+        w -= normal * normal.dot(w - center); // onto the cut plane (GLGizmoAdvancedCut::put_connectors_on_cut_plane)
+        CutConnector cc(w - mi->get_offset(), rotate_m, size * 0.5f, depth, size_tol, depth_tol, attribs);
+        if (cc.attribs.type == CutConnectorType::Dowel) {
+            if (cc.attribs.style == CutConnectorStyle::Prizm) cc.height *= 2;
+            ++dowels;
+        } else
+            cc.pos += normal * 0.5 * double(cc.height);
+        connectors.push_back(cc);
+        on_cut.push_back(w);
+    }
+    if (connectors.empty()) return connectors;
+    // The cut face, sliced in the plane's own frame, and each connector's rim (60 points for a circle) inside it.
+    const Transform3d to_plane = (Geometry::translation_transform(center) * rotate_m).inverse();
+    ExPolygons face;
+    for (const ModelVolume *mv : mo.volumes) {
+        if (!mv->is_model_part()) continue;
+        MeshSlicingParamsEx sp;
+        sp.trafo = to_plane * mi->get_matrix() * mv->get_matrix();
+        const std::vector<ExPolygons> cut_face = slice_mesh_ex(mv->mesh().its, std::vector<float>{0.f}, sp);
+        if (!cut_face.empty()) append(face, cut_face.front());
+    }
+    for (size_t i = 0; i < connectors.size(); ++i) {
+        const CutConnector &cc = connectors[i];
+        const Vec3d c2 = to_plane * on_cut[i];
+        const int sectors = cc.attribs.shape == CutConnectorShape::Triangle ? 3 : cc.attribs.shape == CutConnectorShape::Square ? 4 :
+                            cc.attribs.shape == CutConnectorShape::Hexagon ? 6 : 60;
+        std::vector<Vec2d> rim{Vec2d(c2.x(), c2.y())};
+        for (int k = 0; k < sectors; ++k) {
+            const double a = 2 * M_PI * k / sectors;
+            rim.emplace_back(c2.x() - std::sin(a) * cc.radius, c2.y() + std::cos(a) * cc.radius);
+        }
+        for (const Vec2d &q : rim) {
+            const Point pt = Point::new_scale(q);
+            if (std::none_of(face.begin(), face.end(), [&pt](const ExPolygon &e) { return e.contains(pt); }))
+                throw std::runtime_error("connector " + std::to_string(i + 1) + " is not inside the cut face (part of it would be over air or a hole)");
+        }
+        // ... and its whole body, at its full depth, inside the object's box: a plug on one side of the cut, a dowel across it.
+        const Vec3d mid = cc.attribs.type == CutConnectorType::Dowel ? on_cut[i] : on_cut[i] + normal * 0.5 * double(cc.height);
+        const Vec3d u = rotate_m * Vec3d::UnitX(), v = rotate_m * Vec3d::UnitY();
+        for (int k = 0; k < 8; ++k) {
+            const Vec3d corner = mid + normal * ((k & 1) ? 0.5 : -0.5) * double(cc.height) + u * ((k & 2) ? 1. : -1.) * double(cc.radius) +
+                                 v * ((k & 4) ? 1. : -1.) * double(cc.radius);
+            if (!box.contains(corner))
+                throw std::runtime_error("connector " + std::to_string(i + 1) + " does not fit in the object at its depth (" + mm(cc.height) + " mm): make it shallower or move it in");
+        }
+        for (size_t j = 0; j < i; ++j)
+            if ((on_cut[j] - on_cut[i]).norm() < double(connectors[j].radius + cc.radius))
+                throw std::runtime_error("connectors " + std::to_string(j + 1) + " and " + std::to_string(i + 1) + " overlap");
+    }
+    return connectors;
+}
+
+/** The tool's keep / flip / place boxes as the cut's attributes (GLGizmoAdvancedCut::perform_cut). */
+struct CutBoxes { bool keep_upper = true, keep_lower = true, flip_upper = false, flip_lower = false, place_upper = true, place_lower = false, to_parts = false; };
+inline ModelObjectCutAttributes cut_attributes(const CutBoxes &b, bool has_connectors, int dowels, bool cut_id_invalid)
+{
+    return only_if(has_connectors ? true : b.keep_upper, ModelObjectCutAttribute::KeepUpper) |
+           only_if(has_connectors ? true : b.keep_lower, ModelObjectCutAttribute::KeepLower) |
+           only_if(has_connectors ? false : b.to_parts, ModelObjectCutAttribute::CutToParts) |
+           only_if(b.place_upper, ModelObjectCutAttribute::PlaceOnCutUpper) | only_if(b.place_lower, ModelObjectCutAttribute::PlaceOnCutLower) |
+           only_if(b.flip_upper, ModelObjectCutAttribute::FlipUpper) | only_if(b.flip_lower, ModelObjectCutAttribute::FlipLower) |
+           only_if(dowels > 0, ModelObjectCutAttribute::CreateDowels) |
+           only_if(!has_connectors && cut_id_invalid, ModelObjectCutAttribute::InvalidateCutInfo);
+}
+
+/**
+ * The Cut tool's Perform cut on a plane through center facing normal (its get_cut_matrix). The objects it makes are
+ * the Cut's until it ends (~Cut clears them): `use` takes them while they are alive (the plater's
+ * apply_cut_object_to_model clones them). -> false when the cut made nothing.
+ */
+inline bool cut_with_plane(ModelObject &mo, int copy, const Vec3d &center, const Vec3d &normal, ModelObjectCutAttributes attributes,
+                           const std::function<void(const ModelObjectPtrs &)> &use)
+{
+    Cut c(&mo, copy, Geometry::translation_transform(center - mo.instances[copy]->get_offset()) * cut_rotation(normal), attributes);
+    c.set_offset_for_two_part = true;
+    const ModelObjectPtrs &made = c.perform_with_plane();
+    if (c.was_canceled() || made.empty()) return false;
+    use(made);
+    return true;
 }
 
 } // namespace b3d_door

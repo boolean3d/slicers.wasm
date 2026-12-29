@@ -15,8 +15,10 @@ const CORES = fs.readFileSync(path.join(ROOT, 'bambu-studio/browser-build/script
 const body = (() => { const at = CPP.indexOf('json emboss(const json &args)'); return CPP.slice(at, CPP.indexOf('\n}\n', at)); })();
 
 test('emboss is a row of the door\'s table (help lists it), Bambu Studio only', () => {
-  const row = /#ifndef B3D_ORCA\n {8}\{"emboss", "([^"]+)",\s*"([^"]+)"\s*"([^"]+)"/.exec(CPP);
-  assert.ok(row, 'the emboss row, inside #ifndef B3D_ORCA');
+  const row = / {8}\{"emboss", "([^"]+)",\s*"([^"]+)"\s*"([^"]+)"/.exec(CPP);
+  assert.ok(row, 'the emboss row');
+  const before = CPP.slice(0, row.index);
+  assert.ok(before.lastIndexOf('#ifndef B3D_ORCA') > before.lastIndexOf('#endif'), 'the emboss row is inside #ifndef B3D_ORCA');
   const inputs = row[2] + row[3];
   for (const k of ['object', 'svg', 'text', 'font', 'from', 'toward', 'up', 'width', 'fit', 'depth', 'side', 'volume', 'filament']) assert.match(inputs, new RegExp(`\\b${k}\\b`), `help says ${k}`);
 });
