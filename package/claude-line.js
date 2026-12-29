@@ -833,10 +833,11 @@
         : what === 'send' ? send(args)
         : what === 'forget' ? forget(args)
         : what === 'export' ? Promise.resolve({ ok: false, error: 'the door has no "export" for Claude' })
+        : what === 'file_bytes' && !args.file ? Promise.resolve({ ok: false, error: 'Only a plate file this tab kept can be read.' })   // the door would write the plate's file afresh: not Claude's
         : door(what, args).then(function (a) {
           // Claude's own change to its plate through the slicer tool (clone, cut, a modifier...) is Claude's, not the
           // person's: the plate is noted again as Claude left it.
-          if (!a || !a.ok || !claudesPlate || /^(help|status|options|presets|objects|results|picture|boxes|layers)$/.test(what)) return a;
+          if (!a || !a.ok || !claudesPlate || /^(help|status|options|presets|objects|results|picture|boxes|layers|file_bytes)$/.test(what)) return a;
           return door('status').then(function (st) { if (st && st.ok) leftAs = plateOf(st); return a; }, function () { return a; });
         });
     } catch (e) { p = Promise.reject(e); }

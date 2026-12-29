@@ -83,6 +83,7 @@ struct EmbossAsk {
     ModelVolumeType type = ModelVolumeType::MODEL_PART;
     int filament = 0;                         // 0: the volume's default (1)
     std::optional<Vec3d> from, toward, up;
+    std::optional<double> reach;              // the ray must meet the part within this many mm of from (an open face: refused)
     std::optional<double> width;
     std::optional<Vec2d> fit;
 };
@@ -119,6 +120,10 @@ inline EmbossAsk emboss_ask(const nlohmann::json &args, size_t filaments)
     if (a.toward->norm() < 1e-9) throw std::runtime_error("toward must not be [0, 0, 0]");
     a.toward->normalize();
     if (args.contains("up") && !args["up"].is_null()) a.up = three(args["up"], "up");
+    if (args.contains("reach") && !args["reach"].is_null()) {
+        a.reach = args["reach"].get<double>();
+        if (!(*a.reach > 0)) throw std::runtime_error("reach is above 0 mm");
+    }
     if (args.contains("width") && !args["width"].is_null()) {
         a.width = args["width"].get<double>();
         if (*a.width <= 0) throw std::runtime_error("width is above 0 mm");
@@ -128,6 +133,14 @@ inline EmbossAsk emboss_ask(const nlohmann::json &args, size_t filaments)
         a.fit = Vec2d(f[0].get<double>(), f[1].get<double>());
     }
     return a;
+}
+
+/** With reach: a ray that meets the part only past it went through an opening (a cup's open top meets its floor). */
+inline void check_reach(const EmbossAsk &a, const RayHit &first)
+{
+    auto mm = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return std::string(b); };
+    if (a.reach && first.t > *a.reach + 1e-6)
+        throw std::runtime_error("That face is open in the middle: the ray went " + mm(first.t) + " mm before meeting the part (" + mm(*a.reach) + " mm at most).");
 }
 
 /** A sunk logo as deep as the wall under it would go through it: refused, in the person's words. */
@@ -474,6 +487,13 @@ inline CutBoxes cut_boxes(const nlohmann::json &args)
     if (!b.keep_upper && !b.keep_lower) throw std::runtime_error("keep at least one half (keep_upper, keep_lower)");
     return b;
 }
+/** With connectors the Cut tool keeps both halves (its keep boxes are greyed): keeping one is refused, not ignored. */
+inline void check_keep_with_connectors(const CutBoxes &b, size_t connectors)
+{
+    if (connectors && !(b.keep_upper && b.keep_lower))
+        throw std::runtime_error("with connectors the Cut tool keeps both halves (a plug or dowel joins them): leave out keep, or cut without connectors");
+}
+
 inline ModelObjectCutAttributes cut_attributes(const CutBoxes &b, bool has_connectors, int dowels, bool cut_id_invalid)
 {
     return only_if(has_connectors ? true : b.keep_upper, ModelObjectCutAttribute::KeepUpper) |

@@ -974,6 +974,7 @@ json tool_cut(const json &args)
     // dowel (a separate pin, holes in both halves), refused where the tool refuses them.
     int dowels = 0;
     const CutConnectors connectors = b3d_door::cut_connectors(*mo, copy, center, normal, args.value("connectors", json::array()), dowels);
+    b3d_door::check_keep_with_connectors(boxes, connectors.size());
 
     // Cutting through paint: the tool's own question first (a box; the door hands it back to answer).
     if ((mo->is_mm_painted() || mo->is_fuzzy_skin_painted() || mo->is_fdm_support_painted() || mo->is_seam_painted()) &&
@@ -1043,6 +1044,7 @@ json emboss(const json &args)
     const b3d_door::RayHit *first = b3d_door::first_on(hits);
     if (!first) throw DoorError("The middle of that face is not on the part (a hole or a gap there).");
     // Into the part: the next place the ray leaves it is how thick the wall is there.
+    b3d_door::check_reach(ask, *first);
     const double wall = b3d_door::wall_at(hits, *first);
     b3d_door::check_wall(ask, wall);
 
@@ -1789,7 +1791,7 @@ const std::vector<Action> &actions()
          true, 0, [](auto &, auto &a) { return paint(a); }},
         {"emboss", "an SVG's outlines or text on a face of an object, as the SVG and Text tools put them on: raised, sunk, or flush in another filament",
          "object | svg (the file's text) or text (+ font?: a font of the program, Noto Sans) | from [x,y,z] and toward [dx,dy,dz] plate mm: a ray, its first hit is the face | up? [x,y,z] where its top points | "
-         "width? mm or fit? [u,v] mm (keeps proportions) | depth (mm, 1) | side (out: stands out, in: goes in) | volume? (part, negative, modifier) | filament? N | name?",
+         "reach? mm (the ray must meet the part within it: an open face refused) | width? mm or fit? [u,v] mm (keeps proportions) | depth (mm, 1) | side (out: stands out, in: goes in) | volume? (part, negative, modifier) | filament? N | name?",
          true, 0, [](auto &, auto &a) { return emboss(a); }},
 #else
         {"transform", "turn, scale or move one object (every copy), about its centre and the plate's axes; it stays on the bed",

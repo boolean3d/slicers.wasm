@@ -297,6 +297,35 @@ int main(int argc, char **argv)
         CHECK(near(f.width, 6) && near(f.height, 3), "fit 12 x 3 on a 2:1 bar: 6 x 3 (the height decides)");
     }
     {
+        // a cup open on top: a 2 mm floor and four 2 mm walls, 20 mm tall; the ray at its top's middle falls in to the floor
+        Model m2; ModelObject *cup = m2.add_object();
+        auto slab = [&](float x, float y, float z, float w, float d, float h) { indexed_triangle_set s = its_make_cube(w, d, h); its_translate(s, Vec3f(x, y, z)); cup->add_volume(TriangleMesh(s)); };
+        slab(0, 0, 0, 20, 20, 2); slab(0, 0, 2, 2, 20, 18); slab(18, 0, 2, 2, 20, 18); slab(2, 0, 2, 16, 2, 18); slab(2, 18, 2, 16, 2, 18);
+        cup->add_instance();
+        nlohmann::json ask = {{"text", "A"}, {"from", {10, 10, 25}}, {"toward", {0, 0, -1}}, {"reach", 5.5}};
+        const b3d_door::EmbossAsk a = b3d_door::emboss_ask(ask, 1);
+        const auto hits = b3d_door::ray_hits(*cup, *a.from, *a.toward);
+        const RayHit *f = b3d_door::first_on(hits);
+        bool open = false;
+        try { b3d_door::check_reach(a, *f); } catch (const std::exception &e) { open = std::string(e.what()).find("open in the middle") != std::string::npos; }
+        CHECK(f && near(f->point.z(), 2) && open, "reach 5.5 from 5 mm above a cup's top: the ray meets the floor at 2 mm, 23 mm on, refused as an open face");
+        Model m3; ModelObject *solid = cube(m3);
+        const auto ok_hits = b3d_door::ray_hits(*solid, *a.from, *a.toward);
+        bool fine = true;
+        try { b3d_door::check_reach(a, *b3d_door::first_on(ok_hits)); } catch (...) { fine = false; }
+        CHECK(fine, "on a closed top the ray meets it 5 mm in: within reach");
+    }
+    {
+        Model m; ModelObject *o = cube(m);
+        bool refused = false;
+        int d = 0;
+        const CutConnectors cc = b3d_door::cut_connectors(*o, 0, Vec3d(10, 10, 10), Vec3d(0, 0, 1), nlohmann::json::parse(R"([{ "at": [10, 10] }])"), d);
+        try { b3d_door::check_keep_with_connectors(b3d_door::cut_boxes(nlohmann::json{{"keep", "lower"}}), cc.size()); } catch (const std::exception &e) { refused = std::string(e.what()).find("keeps both halves") != std::string::npos; }
+        bool both = true;
+        try { b3d_door::check_keep_with_connectors(b3d_door::cut_boxes(nlohmann::json::object()), cc.size()); b3d_door::check_keep_with_connectors(b3d_door::cut_boxes(nlohmann::json{{"keep", "lower"}}), 0); } catch (...) { both = false; }
+        CHECK(refused && both, "keep lower with a plug is refused (the tool keeps both); keep both with it, or keep lower without, goes");
+    }
+    {
         // a second copy 40 mm along x: the brush at its top touches it there
         Model m; ModelObject *o = cube(m);
         o->add_instance()->set_offset(Vec3d(40, 0, 0));
