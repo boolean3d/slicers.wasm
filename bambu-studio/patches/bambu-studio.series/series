@@ -24,3 +24,4 @@
 24-variant-string-set-once.patch
 25-browser-help-menu-about.patch
 26-Plater-small-window-sidebar.patch
+27-BaseRenderer-legend-clears-toggle.patch

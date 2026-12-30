@@ -1,0 +1,59 @@
+diff --git a/src/slic3r/GUI/GCodeRenderer/BaseRenderer.cpp b/src/slic3r/GUI/GCodeRenderer/BaseRenderer.cpp
+index 41281ca..776bb46 100644
+--- a/src/slic3r/GUI/GCodeRenderer/BaseRenderer.cpp
++++ b/src/slic3r/GUI/GCodeRenderer/BaseRenderer.cpp
+@@ -1526,7 +1526,32 @@ namespace Slic3r
+                 bool is_show_left_right_result = is_support_dynamic_nozzle_map && wxGetApp().sidebar().is_fila_switch_ready();
+                 ImGuiWrapper& imgui = *wxGetApp().imgui();
+                 //BBS: GUI refactor: move to the right
++#ifdef __WXWASM__
++                // (b3d small window) A browser tab can be narrower than the desktop's smallest window (1000 wide), and the 3D
++                // view then narrower than the legend: anchored at the right, it reached over the sidebar toggle at the view's
++                // top left (on a phone after slicing, the only way back to the sidebar). There, and only there, it starts below
++                // the toggle; its size, contents and fold button stay as they are. Its width is last frame's (it sizes itself);
++                // at the end of the frame its width now is checked again, and one more frame is asked for when the place
++                // it should have changed (a still screen draws no next frame by itself).
++                auto b3d_dy_for = [&](float legend_w) {
++                    const wxWindow  *b3d_top = wxGetApp().GetTopWindow();
++                    const GLToolbar &b3d_tg  = wxGetApp().plater()->get_collapse_toolbar();
++                    if (b3d_top != nullptr && b3d_tg.is_enabled() &&
++                        b3d_top->GetClientSize().GetWidth() < wxGetApp().get_min_size().GetWidth() &&
++                        float(canvas_width - right_margin * m_scale) - legend_w < 2.0f * b3d_tg.get_width())
++                        return b3d_tg.get_height();
++                    return 0.0f;
++                };
++                const ImGuiWindow *b3d_last = ImGui::FindWindowByName("Legend");
++                const float        b3d_dy   = b3d_last != nullptr ? b3d_dy_for(b3d_last->Size.x) : 0.0f;
++                auto b3d_settle = [&]() {
++                    if (b3d_dy_for(ImGui::GetCurrentWindow()->Size.x) != b3d_dy)
++                        wxGetApp().plater()->get_current_canvas3D()->request_extra_frame();
++                };
++                imgui.set_next_window_pos(float(canvas_width - right_margin * m_scale), b3d_dy, ImGuiCond_Always, 1.0f, 0.0f);
++#else
+                 imgui.set_next_window_pos(float(canvas_width - right_margin * m_scale), 0.0f, ImGuiCond_Always, 1.0f, 0.0f);
++#endif
+                 ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0, 0.0));
+                 ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4(1.0f, 1.0f, 1.0f, 0.6f));
+@@ -1893,6 +1918,10 @@ namespace Slic3r
+                 ImGui::PopStyleVar(1);
+                 if (m_fold) {
+                     legend_height = ImGui::GetStyle().WindowPadding.y + ImGui::GetFrameHeight() + window_padding * 2.5;
++#ifdef __WXWASM__
++                    legend_height += b3d_dy; // (b3d small window)
++                    b3d_settle();
++#endif
+                     imgui.end();
+                     ImGui::PopStyleColor(7);
+                     ImGui::PopStyleVar(2);
+@@ -3243,6 +3272,10 @@ namespace Slic3r
+                 if (std::abs(std::floor(content_width) - legend_window->ContentSize.x) > 1.0f)
+                     wxGetApp().plater()->get_current_canvas3D()->request_extra_frame();
+                 legend_height = legend_window->Size.y;
++#ifdef __WXWASM__
++                legend_height += b3d_dy; // (b3d small window)
++                b3d_settle();
++#endif
+                 imgui.end();
+                 ImGui::PopStyleColor(7);
+                 ImGui::PopStyleVar(2);
