@@ -24,7 +24,9 @@ const row = (name) => {
 test('paint: the painting tools\' brush, smart fill and rules, by the inputs the recipe sends', () => {
   assert.match(fn('json paint(const json &args)'), /if \(args.contains\("kind"\)\) return tool_paint\(args\);/);
   const body = fn('json tool_paint(const json &args)');
-  for (const k of ['kind', 'as', 'filament', 'rule', 'clear', 'at', 'overhangs_only', 'angle', 'radius', 'fill', 'fill_angle', 'from', 'to']) assert.match(body, new RegExp(`"${k}"`), `paint reads ${k}`);
+  assert.match(body, /b3d_door::paint_ask\(args, filament_count\(\), at\)/, 'its inputs read by paint_ask (run natively)');
+  const ask = CORES.slice(CORES.indexOf('inline PaintAsk paint_ask('), CORES.indexOf('inline BrushHit brush_hit('));
+  for (const k of ['kind', 'as', 'filament', 'rule', 'clear', 'at', 'overhangs_only', 'angle', 'radius', 'fill', 'fill_angle', 'from', 'to']) assert.match(ask, new RegExp(`"${k}"`), `paint reads ${k}`);
   assert.match(body, /b3d_door::paint_object\(\*mo, copy, ask, at \? &hit : nullptr\)/);
   assert.match(body, /Plater::TakeSnapshot/, 'its own undo step');
   // the tools' own TriangleSelector calls
