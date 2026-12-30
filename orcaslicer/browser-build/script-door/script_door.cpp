@@ -1003,7 +1003,8 @@ json emboss(const json &args)
     const int filament = ask.filament;
 
     // The face: the first place a ray from `from` toward `toward` meets the object, as a click on it.
-    const std::vector<b3d_door::RayHit> hits = b3d_door::ray_hits(mo, *ask.from, *ask.toward);
+    const int copy = copy_of(mo, args); // the copy the ray is aimed at (the volume is the object's: every copy gets it)
+    const std::vector<b3d_door::RayHit> hits = b3d_door::ray_hits(mo, *ask.from, *ask.toward, size_t(copy));
     const b3d_door::RayHit *first = b3d_door::first_on(hits);
     if (!first) throw DoorError("The middle of that face is not on the part (a hole or a gap there).");
     // Into the part: the next place the ray leaves it is how thick the wall is there.
@@ -1028,7 +1029,7 @@ json emboss(const json &args)
         shape = b3d_door::text_shape(words, b3d_door::font_path(args.value("font", std::string()),
                                                                  {"/wx-fonts", boost::filesystem::path(resources_dir()) / "fonts"}));
     }
-    b3d_door::Embossed made = b3d_door::emboss_on(shape, depth, ask.is_outside, *first, ask.up, ask.width, ask.fit, mo.instances[0]->get_matrix());
+    b3d_door::Embossed made = b3d_door::emboss_on(shape, depth, ask.is_outside, *first, ask.up, ask.width, ask.fit, mo.instances[copy]->get_matrix());
 
     // As EmbossJob's create_volume adds it: the undo step, the volume (a cube first so the mesh is not centred), its
     // filament, its name and shape, on the bed, chosen in the object list.
@@ -1057,7 +1058,7 @@ json emboss(const json &args)
 
     size_t vi = 0;
     while (vi < mo.volumes.size() && mo.volumes[vi] != volume) ++vi;
-    const BoundingBoxf3 b = volume->mesh().transformed_bounding_box(mo.instances[0]->get_matrix() * volume->get_matrix());
+    const BoundingBoxf3 b = volume->mesh().transformed_bounding_box(mo.instances[copy]->get_matrix() * volume->get_matrix());
     json out{{"volume", vi}, {"name", volume->name}, {"kind", volume_kind(*volume)}, {"size", json::array({round2(made.width), round2(made.height)})},
              {"depth", depth},
              {"box", json::array({round2(b.min.x()), round2(b.min.y()), round2(b.min.z()), round2(b.max.x()), round2(b.max.y()), round2(b.max.z())})}};
@@ -1753,8 +1754,8 @@ const std::vector<Action> &actions()
          "or: object | what (supports, no supports, seam, no seam, colour with filament, fuzzy skin) | where { facing? (down, up, side, [x,y,z]) | within? degrees (30) | box? { min, max } plate mm | below? | above? (mm) | all? } | clear?",
          true, 0, [](auto &, auto &a) { return paint(a); }},
         {"emboss", "an SVG's outlines or text on a face of an object, as the SVG and Text tools put them on: raised, sunk, or flush in another filament",
-         "object | svg (the file's text) or text (+ font?: a font of the program, Noto Sans) | from [x,y,z] and toward [dx,dy,dz] plate mm: a ray, its first hit is the face | up? [x,y,z] where its top points | "
-         "reach? mm (the ray must meet the part within it: an open face refused) | width? mm or fit? [u,v] mm (keeps proportions) | depth (mm, 1) | side (out: stands out, in: goes in) | volume? (part, negative, modifier) | filament? N | name?",
+         "object | copy? | svg (the file's text) or text (+ font?: a font of the program, Noto Sans) | from [x,y,z] and toward [dx,dy,dz] plate mm: a ray, its first hit is the face | up? [x,y,z] where its top points | "
+         "reach? mm (the ray must meet the part within it: an open face refused) | width? mm or fit? [u,v] mm (keeps proportions) | depth (mm, 1) | volume? (part: stands out; negative: a recess; modifier: flush, with filament) | side? (out for a part, in for the others) | filament? N | name?",
          true, 0, [](auto &, auto &a) { return emboss(a); }},
 #else
         {"transform", "turn, scale or move one object (every copy), about its centre and the plate's axes; it stays on the bed",

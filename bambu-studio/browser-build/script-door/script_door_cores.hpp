@@ -35,10 +35,10 @@ using namespace Slic3r;
 
 /** Where a ray from `from` toward `dir` meets the object's parts, nearest first (the tools' own click: a ray at the mesh). */
 struct RayHit { double t; Vec3d point, normal; };
-inline std::vector<RayHit> ray_hits(const ModelObject &mo, const Vec3d &from, const Vec3d &dir)
+inline std::vector<RayHit> ray_hits(const ModelObject &mo, const Vec3d &from, const Vec3d &dir, size_t copy = 0)
 {
     std::vector<RayHit> out;
-    const Transform3d inst = mo.instances[0]->get_matrix();
+    const Transform3d inst = mo.instances[copy]->get_matrix();
     for (const ModelVolume *mv : mo.volumes) {
         if (!mv->is_model_part()) continue;
         const Transform3d trafo = inst * mv->get_matrix();
@@ -100,14 +100,20 @@ inline EmbossAsk emboss_ask(const nlohmann::json &args, size_t filaments)
     a.svg = has_svg;
     a.depth = args.value("depth", 1.0);
     if (!(a.depth >= 0.01 && a.depth <= 1e4)) throw std::runtime_error("depth is 0.01 mm or more, as the tool's Depth box allows");
-    const std::string side = args.value("side", "out");
-    if (side != "out" && side != "in") throw std::runtime_error("side is out (it stands out of the face) or in (it goes into it)");
-    a.is_outside = side == "out";
-    const std::string vol = args.value("volume", a.is_outside ? "part" : "negative");
+    // The side follows the volume as in the tools (GLGizmoSVG create_emboss_data_base: is_outside = MODEL_PART): a part
+    // stands out of the face; a negative part (a recess) or a modifier (flush colour) goes into it.
+    const bool has_side = args.contains("side") && !args["side"].is_null(), has_vol = args.contains("volume") && !args["volume"].is_null();
+    const std::string side = has_side ? args["side"].get<std::string>() : "";
+    if (has_side && side != "out" && side != "in") throw std::runtime_error("side is out (it stands out of the face) or in (it goes into it)");
+    const std::string vol = has_vol ? args["volume"].get<std::string>() : side == "in" ? "negative" : "part";
     if (vol == "part") a.type = ModelVolumeType::MODEL_PART;
     else if (vol == "negative") a.type = ModelVolumeType::NEGATIVE_VOLUME;
     else if (vol == "modifier") a.type = ModelVolumeType::PARAMETER_MODIFIER;
     else throw std::runtime_error("volume is part, negative or modifier (the tool's Add part, Negative part, Modifier)");
+    a.is_outside = a.type == ModelVolumeType::MODEL_PART;
+    if (has_side && (side == "out") != a.is_outside)
+        throw std::runtime_error(a.is_outside ? "a part stands out of the face (side out); into it is a negative part (a recess) or a modifier (flush colour)"
+                                              : "a " + vol + " goes into the face (side in): out of it, it would change nothing");
     if (args.contains("filament") && !args["filament"].is_null()) {
         a.filament = args["filament"].get<int>();
         if (a.filament < 1 || a.filament > int(filaments))

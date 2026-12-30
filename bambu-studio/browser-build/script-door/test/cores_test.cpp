@@ -244,6 +244,15 @@ int main(int argc, char **argv)
         a["volume"] = "modifier"; a["filament"] = 2;
         const b3d_door::EmbossAsk flush = b3d_door::emboss_ask(a, 4);
         CHECK(flush.type == ModelVolumeType::PARAMETER_MODIFIER && flush.filament == 2, "flush: a modifier in filament 2");
+        json eng = ray; eng["text"] = "A"; eng["volume"] = "negative";
+        const b3d_door::EmbossAsk e1 = b3d_door::emboss_ask(eng, 4);
+        CHECK(!e1.is_outside, "volume negative alone: it goes into the face (the tools tie the side to the volume)");
+        json fl = ray; fl["text"] = "A"; fl["volume"] = "modifier"; fl["filament"] = 2;
+        CHECK(!b3d_door::emboss_ask(fl, 4).is_outside, "a modifier alone goes into the face (flush)");
+        json bad = ray; bad["text"] = "A"; bad["volume"] = "negative"; bad["side"] = "out";
+        CHECK(refused(bad, "goes into the face"), "a negative part standing out (it would cut nothing) is refused");
+        json bad2 = ray; bad2["text"] = "A"; bad2["volume"] = "part"; bad2["side"] = "in";
+        CHECK(refused(bad2, "stands out of the face"), "a part going into the face is refused");
         json neg = ray; neg["svg"] = "<svg/>"; neg["side"] = "in"; neg["filament"] = 2;
         CHECK(refused(neg, "prints in no filament"), "a negative part with a filament is refused");
         json five = ray; five["text"] = "A"; five["filament"] = 5;
@@ -331,6 +340,8 @@ int main(int argc, char **argv)
         o->add_instance()->set_offset(Vec3d(40, 0, 0));
         const b3d_door::BrushHit far = b3d_door::brush_hit(*o, 1, Vec3d(50, 10, 20));
         CHECK(far.volume == 0 && far.dist < 1e-3, "the brush on copy 1 meets copy 1's top where it is");
+        const auto on1 = b3d_door::ray_hits(*o, Vec3d(50, 10, 25), Vec3d(0, 0, -1), 1);
+        CHECK(!on1.empty() && near(on1.front().point.z(), 20) && b3d_door::ray_hits(*o, Vec3d(50, 10, 25), Vec3d(0, 0, -1), 0).empty(), "emboss aimed at copy 1 meets copy 1's top; copy 0 is not there");
         CHECK(b3d_door::brush_hit(*o, 0, Vec3d(50, 10, 20)).dist > 20, "the same point is 30 mm off copy 0");
     }
     {
