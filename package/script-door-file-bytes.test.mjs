@@ -91,7 +91,13 @@ int main(int argc, char **argv) {
     assert.equal(which('/tmp/door/../x.gcode.3mf', '0', '1'), 'refused Only a plate file this tab kept can be read.');
     assert.equal(which('/x/tmp/door/a.gcode.3mf', '0', '1'), 'refused Only a plate file this tab kept can be read.', 'the whole path, not a part of it');
     assert.equal(which('/tmp/door/a.gcode.3mf.zip', '0', '1'), 'refused Only a plate file this tab kept can be read.');
-    // a file that is gone: length -1, which file_bytes says in words
+    // a read that starts past the file's end: nothing, and the file's whole length (never a huge or negative part)
+    {
+      const file = path.join(dir, 'short.gcode.3mf');
+      fs.writeFileSync(file, Buffer.from('abc'));
+      assert.equal(execFileSync(bin, [file, '10', '600000']).toString().trim(), '3');
+    }
+        // a file that is gone: length -1, which file_bytes says in words
     const gone = execFileSync(bin, [path.join(dir, 'none.gcode.3mf'), '0', '10']).toString().trim();
     assert.equal(gone, '-1');
   } finally {

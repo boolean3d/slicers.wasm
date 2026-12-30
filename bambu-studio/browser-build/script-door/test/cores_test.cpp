@@ -450,6 +450,75 @@ int main(int argc, char **argv)
         CHECK(withc.has(ModelObjectCutAttribute::CreateDowels) && withc.has(ModelObjectCutAttribute::PlaceOnCutUpper) && !withc.has(ModelObjectCutAttribute::CutToParts) &&
               !withc.has(ModelObjectCutAttribute::InvalidateCutInfo), "with two dowels: dowels made, upper placed on its cut, the cut kept as one");
     }
+    {
+        // limits and odd cases
+        using nlohmann::json;
+        Model m; ModelObject *o = cube(m);
+        // a ray starting inside the part: what is behind it is not met
+        auto in = b3d_door::ray_hits(*o, Vec3d(10, 10, 15), Vec3d(0, 0, 1));
+        const RayHit *f = b3d_door::first_on(in);
+        CHECK(f && near(f->point.z(), 20) && near(b3d_door::wall_at(in, *f), -1), "from inside, upward: the top 5 mm on, nothing past it, the bottom behind not counted");
+        auto just = b3d_door::ray_hits(*o, Vec3d(10, 10, 20.5), Vec3d(0, 0, 1));
+        CHECK(b3d_door::first_on(just) == nullptr, "a ray from above pointing away meets nothing (the top 0.5 mm behind it)");
+        auto inside_down = b3d_door::ray_hits(*o, Vec3d(10, 10, 19.5), Vec3d(0, 0, -1));
+        CHECK(b3d_door::first_on(inside_down) && near(b3d_door::first_on(inside_down)->point.z(), 0), "from just under the top, downward: the bottom, not the top behind");
+        // a shared edge met twice a hair apart is one place, not a wall
+        std::vector<RayHit> twice{{5.0, Vec3d::Zero(), Vec3d::UnitZ()}, {5.0000004, Vec3d::Zero(), Vec3d::UnitZ()}, {7.0, Vec3d::Zero(), Vec3d::UnitZ()}};
+        CHECK(near(b3d_door::wall_at(twice, twice[0]), 2, 1e-6), "two hits 0.4 micron apart (an edge two triangles share) are one: the wall is 2 mm");
+        auto ok = [](const json &a, size_t n) { try { b3d_door::emboss_ask(a, n); return true; } catch (...) { return false; } };
+        const json ray = {{"text", "A"}, {"from", {0, 0, 9}}, {"toward", {0, 0, -1}}, {"volume", "modifier"}};
+        json last = ray; last["filament"] = 4;
+        CHECK(ok(last, 4), "the plate's last filament (4 of 4) is taken");
+        json four = ray; four["from"] = {0, 0, 9, 1};
+        CHECK(!ok(four, 4), "a point of four numbers is refused");
+        json r0 = ray; r0["reach"] = 0;
+        CHECK(!ok(r0, 4), "reach 0 is refused");
+        std::optional<Vec3d> at;
+        bool small = false;
+        try { b3d_door::paint_ask(json{{"kind", "seam"}, {"at", {1, 1, 1}}, {"radius", 0.3}}, 4, at); } catch (const std::exception &e) { small = std::string(e.what()).find("0.4 to 8") != std::string::npos; }
+        CHECK(small, "a 0.3 mm brush is refused, as the Radius box");
+        bool side = false;
+        try { b3d_door::cut_boxes(json{{"keep", "sideways"}}); } catch (const std::exception &e) { side = std::string(e.what()).find("both, upper or lower") != std::string::npos; }
+        CHECK(side, "keep sideways is refused");
+        CHECK(!b3d_door::cut_misses(o->instance_bounding_box(0), Vec3d(10, 10, 19), Vec3d(0, 0, 1)), "a cut 1 mm under the top takes the top 1 mm off (it does not miss)");
+    }
+    {
+        // an object of two parts: a cube, and a second cube 30 mm higher on top of a stalk-free gap (z 30..50)
+        Model m; ModelObject *o = cube(m);
+        indexed_triangle_set up = its_make_cube(20, 20, 20); its_translate(up, Vec3f(0, 0, 30));
+        o->add_volume(TriangleMesh(up));
+        const b3d_door::BrushHit h = b3d_door::brush_hit(*o, 0, Vec3d(10, 10, 50));
+        CHECK(h.volume == 1 && h.dist < 1e-3, "the brush at the upper part's top meets the upper part, the nearer of the two");
+        const b3d_door::BrushHit l = b3d_door::brush_hit(*o, 0, Vec3d(10, 10, 20));
+        CHECK(l.volume == 0 && l.dist < 1e-3, "at the lower part's top: the lower part");
+        // a height band 5 to 10 mm touches only the lower part: still a change
+        b3d_door::PaintAsk band; band.kind = "colour"; band.state = EnforcerBlockerType(2); band.filaments = 4; band.rule = "height"; band.z_from = 5; band.z_to = 10;
+        const b3d_door::Painted p = b3d_door::paint_object(*o, 0, band, nullptr);
+        CHECK(p.updated && !o->volumes[0]->mmu_segmentation_facets.empty() && o->volumes[1]->mmu_segmentation_facets.empty(), "a band on the lower part only: changed, the lower part painted, the upper not");
+        // the band's size: the 4 sides of the lower cube between 5 and 10 mm, 4 x 20 x 5 = 400 mm2
+        TriangleSelector ts(o->volumes[0]->mesh());
+        ts.deserialize(o->volumes[0]->mmu_segmentation_facets.get_data(), true, EnforcerBlockerType(4));
+        const indexed_triangle_set got = ts.get_facets(EnforcerBlockerType(2));
+        double area = 0;
+        for (const auto &fc : got.indices) area += 0.5 * ((got.vertices[fc(1)] - got.vertices[fc(0)]).cross(got.vertices[fc(2)] - got.vertices[fc(0)])).norm();
+        std::printf("     height band 5..10 mm: %.0f mm2\n", area);
+        CHECK(area > 330 && area < 470, "the band 5 to 10 mm paints about 400 mm2 of the sides (5 mm of each)");
+    }
+    {
+        // a tilted cut: a connector given at [x, y] is put onto the tilted plane
+        Model m; ModelObject *o = cube(m);
+        const Vec3d n = Vec3d(0, 1, 1).normalized(), c(10, 10, 10);
+        int d = 0;
+        const CutConnectors cc = b3d_door::cut_connectors(*o, 0, c, n, nlohmann::json::parse(R"([{ "at": [10, 12], "type": "dowel" }])"), d);
+        CHECK(cc.size() == 1 && near(n.dot(cc[0].pos - c), 0, 1e-6) && !near(cc[0].pos.z(), 10, 0.5), "a dowel at [10, 12] sits on the tilted plane (its height follows the plane)");
+    }
+    {
+        // a copy lifted 5 mm: the cut at 10 mm on the plate is 5 mm into it
+        Model m; ModelObject *o = cube(m);
+        o->instances[0]->set_offset(Vec3d(0, 0, 5));
+        auto pieces = door_cut(*o, 10, nlohmann::json::array());
+        CHECK(pieces.size() == 2 && ((near(pieces[0].height, 15) && near(pieces[1].height, 5)) || (near(pieces[0].height, 5) && near(pieces[1].height, 15))), "a copy standing at 5 to 25 mm cut at 10: 5 and 15 mm halves");
+    }
     std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed ? 1 : 0;
 }
