@@ -359,6 +359,86 @@ int main(int argc, char **argv)
         auto pieces = door_cut(*o, 6, nlohmann::json::array(), b3d_door::cut_boxes(nlohmann::json{{"keep", "lower"}}));
         CHECK(pieces.size() == 1 && near(pieces[0].height, 6), "keep lower at 6 mm: one piece, the 6 mm lower half");
     }
+    {
+        // paint's inputs, read as the tools' boxes allow, and what each one does
+        using nlohmann::json;
+        std::optional<Vec3d> at;
+        const b3d_door::PaintAsk p = b3d_door::paint_ask(json{{"kind", "Color"}, {"filament", 3}, {"at", {10, 10, 20}}, {"fill", "smart"}, {"fill_angle", 95}, {"radius", 3}}, 4, at);
+        CHECK(p.kind == "colour" && p.state == EnforcerBlockerType(3) && at && near(at->z(), 20) && p.fill == "smart" && near(p.fill_angle, 95) && near(p.radius, 3),
+              "colour in filament 3 at a point, smart fill at 95 degrees, a 3 mm brush: each read as given");
+        auto refused = [&](const json &args, const char *words) {
+            std::optional<Vec3d> x;
+            try { b3d_door::paint_ask(args, 4, x); } catch (const std::exception &e) { return std::string(e.what()).find(words) != std::string::npos; }
+            return false;
+        };
+        CHECK(refused(json{{"kind", "colour"}, {"filament", 5}, {"rule", "all"}}, "filament is 1 to 4"), "a filament the plate has not is refused");
+        CHECK(refused(json{{"kind", "supports"}, {"at", {1, 1, 1}}, {"radius", 9}}, "0.4 to 8 mm"), "a 9 mm brush is refused, as the Radius box");
+        CHECK(refused(json{{"kind", "seam"}}, "needs a rule"), "nothing to paint: refused");
+        CHECK(refused(json{{"kind", "supports"}, {"rule", "height"}, {"from", 5}, {"to", 5}}, "to must be above from"), "an empty height band is refused");
+        const b3d_door::PaintAsk blk = b3d_door::paint_ask(json{{"kind", "supports"}, {"as", "block"}, {"rule", "all"}}, 4, at);
+        CHECK(blk.state == EnforcerBlockerType::BLOCKER && !at, "as block: the right button (blocker); no at, no brush point");
+
+        Model m; ModelObject *o = cube(m);
+        const b3d_door::BrushHit h = b3d_door::brush_hit(*o, 0, Vec3d(10, 10, 20));
+        b3d_door::PaintAsk wide = p; wide.state = EnforcerBlockerType(3);
+        auto fill = b3d_door::paint_object(*o, 0, wide, &h);
+        CHECK(fill.faces == 12, "smart fill at 95 degrees spreads over every 90-degree edge, face to face: the whole cube (12); at 30 it kept to the top (2, above)");
+        b3d_door::PaintAsk small = p; small.fill.clear(); small.radius = 1; small.clear = true;
+        const size_t one = b3d_door::paint_object(*o, 0, small, &h).faces;
+        Model m2; ModelObject *o2 = cube(m2);
+        b3d_door::PaintAsk big = small; big.radius = 6;
+        const b3d_door::BrushHit h2 = b3d_door::brush_hit(*o2, 0, Vec3d(10, 10, 20));
+        b3d_door::paint_object(*o2, 0, big, &h2);
+        b3d_door::paint_object(*o, 0, small, &h);
+        // the painted area, from what each brush wrote: a 6 mm brush covers far more of the top than a 1 mm one
+        auto painted_area = [](ModelObject *x, EnforcerBlockerType st) {
+            TriangleSelector ts(x->volumes[0]->mesh());
+            ts.deserialize(x->volumes[0]->mmu_segmentation_facets.get_data(), true, EnforcerBlockerType(4));
+            const indexed_triangle_set got = ts.get_facets(st);
+            double area = 0;
+            for (const auto &f : got.indices) area += 0.5 * ((got.vertices[f(1)] - got.vertices[f(0)]).cross(got.vertices[f(2)] - got.vertices[f(0)])).norm();
+            return area;
+        };
+        const double a1 = painted_area(o, EnforcerBlockerType(3)), a6 = painted_area(o2, EnforcerBlockerType(3));
+        std::printf("     brush 1 mm: %.1f mm2 (%zu faces), brush 6 mm: %.1f mm2\n", a1, one, a6);
+        CHECK(a1 > 1 && a1 < 10 && a6 > 60 && a6 < 140, "the brush paints about its own circle: 1 mm about 3 mm2, 6 mm about 113 mm2");
+    }
+    {
+        // paint on copy 1, turned on its side (90 degrees about x): its own down-facing faces are another side of the mesh
+        Model a; ModelObject *oa = cube(a);
+        Model b; ModelObject *ob = cube(b);
+        ob->add_instance()->set_transformation(Geometry::Transformation(Geometry::assemble_transform(Vec3d(40, 0, 20), Vec3d(M_PI / 2, 0, 0), Vec3d(1, 1, 1))));
+        b3d_door::PaintAsk down; down.kind = "supports"; down.rule = "overhang";
+        b3d_door::paint_object(*oa, 0, down, nullptr);
+        b3d_door::paint_object(*ob, 1, down, nullptr);
+        CHECK(oa->volumes[0]->supported_facets.get_data() != ob->volumes[0]->supported_facets.get_data(), "overhangs of copy 1 (turned) are another side than copy 0's: the asked copy decides");
+    }
+    {
+        using nlohmann::json;
+        const json ray = {{"text", "A"}, {"from", {0, 0, 9}}, {"toward", {0, 0, -1}}};
+        json z = ray; z["fit"] = {12, 0};
+        bool zero = false;
+        try { b3d_door::emboss_ask(z, 1); } catch (const std::exception &e) { zero = std::string(e.what()).find("both above 0") != std::string::npos; }
+        CHECK(zero, "fit [12, 0] is refused");
+        b3d_door::EmbossAsk sunk = b3d_door::emboss_ask(json{{"text", "A"}, {"from", {0, 0, 9}}, {"toward", {0, 0, -1}}, {"side", "in"}, {"depth", 3}}, 1);
+        bool ok = true;
+        try { b3d_door::check_wall(sunk, -1); } catch (...) { ok = false; }
+        CHECK(ok, "no way out of the part along the ray (no wall measured): not refused for a wall");
+        // lay on a copy stretched unevenly (1, 3, 0.5) and turned: the side facing the plate's +y is the one turned there
+        const Transform3d t = Geometry::assemble_transform(Vec3d::Zero(), Vec3d(0, 0, M_PI / 4), Vec3d(1, 3, 0.5));
+        const Vec3d n = b3d_door::lay_normal(t, Vec3d(0, 1, 0));
+        // a face whose own normal is n faces, on the plate, along the inverse-transpose of t: that must be +y
+        const Vec3d on_plate = (t.linear().inverse().transpose() * n).normalized();
+        CHECK(near(on_plate.y(), 1, 1e-6), "lay [0, 1, 0] on a stretched, turned copy: the face that really faces +y");
+        // cut's boxes become the cut's own attributes
+        b3d_door::CutBoxes bx; bx.place_upper = false; bx.flip_lower = true; bx.to_parts = true;
+        ModelObjectCutAttributes at = b3d_door::cut_attributes(bx, false, 0, true);
+        CHECK(!at.has(ModelObjectCutAttribute::PlaceOnCutUpper) && at.has(ModelObjectCutAttribute::FlipLower) && at.has(ModelObjectCutAttribute::CutToParts) &&
+              at.has(ModelObjectCutAttribute::InvalidateCutInfo) && !at.has(ModelObjectCutAttribute::FlipUpper), "the boxes as asked: not placed, lower flipped, to parts");
+        ModelObjectCutAttributes withc = b3d_door::cut_attributes(b3d_door::CutBoxes{}, true, 2, true);
+        CHECK(withc.has(ModelObjectCutAttribute::CreateDowels) && withc.has(ModelObjectCutAttribute::PlaceOnCutUpper) && !withc.has(ModelObjectCutAttribute::CutToParts) &&
+              !withc.has(ModelObjectCutAttribute::InvalidateCutInfo), "with two dowels: dowels made, upper placed on its cut, the cut kept as one");
+    }
     std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed ? 1 : 0;
 }

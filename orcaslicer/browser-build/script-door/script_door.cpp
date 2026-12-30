@@ -730,48 +730,15 @@ size_t filament_count() { return wxGetApp().preset_bundle->filament_presets.size
 
 json tool_paint(const json &args)
 {
-    const std::string kind = boost::algorithm::to_lower_copy(args.value("kind", std::string()));
-    const bool colour = kind == "colour" || kind == "color";
-    if (kind != "supports" && kind != "seam" && !colour)
-        throw DoorError("kind is supports, seam or colour (the Support painting, Seam painting and Color painting tools)");
     int object = -1;
     ModelObject *mo = &object_at(args, object);
     const int copy = copy_of(*mo, args);
-
-    // What the brush paints: left button (enforce / the picked filament), right button (block), or the eraser.
+    std::optional<Vec3d> at;
+    const b3d_door::PaintAsk ask = b3d_door::paint_ask(args, filament_count(), at);
+    const bool colour = ask.kind == "colour";
+    const std::string &kind = ask.kind;
+    const EnforcerBlockerType state = ask.state;
     const std::string as = args.value("as", colour ? "filament" : "enforce");
-    EnforcerBlockerType state = EnforcerBlockerType::NONE;
-    if (as == "erase") state = EnforcerBlockerType::NONE;
-    else if (colour) {
-        const int f = args.value("filament", 0);
-        if (f < 1 || f > int(filament_count()))
-            throw DoorError("filament is 1 to " + std::to_string(filament_count()) + " (the plate's filaments, as Color painting lists them)");
-        state = EnforcerBlockerType(f);
-    } else if (as == "enforce") state = EnforcerBlockerType::ENFORCER;
-    else if (as == "block") state = EnforcerBlockerType::BLOCKER;
-    else throw DoorError("as is enforce, block or erase");
-
-    const std::string rule = args.value("rule", std::string());
-    const bool clear = args.value("clear", false); // the tool's "Erase all painting"
-    const bool at    = args.contains("at");
-    if (rule.empty() && !at && !clear)
-        throw DoorError("paint needs a rule (overhang, all, height) or a region (at: [x, y, z] with radius, or fill: smart), or clear: true");
-    if (!rule.empty() && rule != "overhang" && rule != "all" && rule != "height") throw DoorError("rule is overhang, all or height");
-
-    // "On overhangs only" with its angle, as the painting tools offer it under the brush.
-    const float overhangs_only = args.value("overhangs_only", 0.f);
-    const float angle  = args.value("angle", 30.f);           // overhang rule: the support tool's "Highlight overhang areas" angle
-    const float radius = args.value("radius", 1.f);           // the brush's Radius box (0.4 to 8 mm)
-    if (at && (radius < 0.4f || radius > 8.f)) throw DoorError("radius is 0.4 to 8 mm, as the brush's box allows");
-    const std::string fill = args.value("fill", std::string());
-    if (!fill.empty() && fill != "smart") throw DoorError("fill is smart (left out: the round brush)");
-    const float fill_angle = args.value("fill_angle", 30.f);  // the smart fill angle (0 to 90)
-    double z_from = 0, z_to = 0;
-    if (rule == "height") {
-        if (!args.contains("from") || !args.contains("to")) throw DoorError("the height rule needs from and to (mm above the plate)");
-        z_from = args["from"].get<double>(); z_to = args["to"].get<double>();
-        if (!(z_to > z_from)) throw DoorError("to must be above from");
-    }
 
     // A painting tool that is open holds its own copy of the paint and would write it back over this on closing.
     view3d().reset_all_gizmos();
@@ -779,15 +746,11 @@ json tool_paint(const json &args)
     // The region's point, in plate mm: the part of the object nearest to it is the one the brush touches.
     b3d_door::BrushHit hit;
     if (at) {
-        hit = b3d_door::brush_hit(*mo, copy, vec3_whole(args["at"], "at"));
+        hit = b3d_door::brush_hit(*mo, copy, *at);
         if (hit.volume < 0) throw DoorError("\"" + mo->name + "\" has no part to paint");
-        if (hit.dist > std::max<double>(radius, 1.0))
+        if (hit.dist > std::max<double>(ask.radius, 1.0))
             throw DoorError("at is " + mm(hit.dist) + " mm from the object's surface; give a point on it (plate mm)");
     }
-    b3d_door::PaintAsk ask;
-    ask.kind = colour ? "colour" : kind;
-    ask.state = state; ask.rule = rule; ask.angle = angle; ask.overhangs_only = overhangs_only; ask.radius = radius;
-    ask.fill_angle = fill_angle; ask.z_from = z_from; ask.z_to = z_to; ask.clear = clear; ask.fill = fill; ask.filaments = filament_count();
     b3d_door::Painted done;
     {
         Plater::TakeSnapshot snapshot(&plater(), colour ? "Door: color painting" : kind == "seam" ? "Door: seam painting" : "Door: support painting");

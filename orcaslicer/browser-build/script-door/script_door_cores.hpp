@@ -279,6 +279,51 @@ struct PaintAsk {
     size_t filaments = 1;                     // the plate's filaments (colour painting reads its states with them)
 };
 
+/**
+ * paint's inputs (kind, as, filament, rule, angle, from / to, at, radius, fill, fill_angle, overhangs_only, clear), read
+ * and refused as the painting tools' own boxes allow them. at: the point the brush is put down, plate mm.
+ */
+inline PaintAsk paint_ask(const nlohmann::json &args, size_t filaments, std::optional<Vec3d> &at)
+{
+    PaintAsk a;
+    const std::string kind = boost::algorithm::to_lower_copy(args.value("kind", std::string()));
+    const bool colour = kind == "colour" || kind == "color";
+    if (kind != "supports" && kind != "seam" && !colour)
+        throw std::runtime_error("kind is supports, seam or colour (the Support painting, Seam painting and Color painting tools)");
+    a.kind = colour ? "colour" : kind;
+    a.filaments = filaments;
+    // What the brush paints: left button (enforce / the picked filament), right button (block), or the eraser.
+    const std::string as = args.value("as", colour ? "filament" : "enforce");
+    if (as == "erase") a.state = EnforcerBlockerType::NONE;
+    else if (colour) {
+        const int f = args.value("filament", 0);
+        if (f < 1 || f > int(filaments))
+            throw std::runtime_error("filament is 1 to " + std::to_string(filaments) + " (the plate's filaments, as Color painting lists them)");
+        a.state = EnforcerBlockerType(f);
+    } else if (as == "enforce") a.state = EnforcerBlockerType::ENFORCER;
+    else if (as == "block") a.state = EnforcerBlockerType::BLOCKER;
+    else throw std::runtime_error("as is enforce, block or erase");
+    a.rule = args.value("rule", std::string());
+    a.clear = args.value("clear", false); // the tool's "Erase all painting"
+    if (args.contains("at")) at = three(args["at"], "at"); else at.reset();
+    if (a.rule.empty() && !at && !a.clear)
+        throw std::runtime_error("paint needs a rule (overhang, all, height) or a region (at: [x, y, z] with radius, or fill: smart), or clear: true");
+    if (!a.rule.empty() && a.rule != "overhang" && a.rule != "all" && a.rule != "height") throw std::runtime_error("rule is overhang, all or height");
+    a.overhangs_only = args.value("overhangs_only", 0.f);   // "On overhangs only" with its angle, under the brush
+    a.angle = args.value("angle", 30.f);                    // the support tool's "Highlight overhang areas" angle
+    a.radius = args.value("radius", 1.f);                   // the brush's Radius box
+    if (at && (a.radius < 0.4f || a.radius > 8.f)) throw std::runtime_error("radius is 0.4 to 8 mm, as the brush's box allows");
+    a.fill = args.value("fill", std::string());
+    if (!a.fill.empty() && a.fill != "smart") throw std::runtime_error("fill is smart (left out: the round brush)");
+    a.fill_angle = args.value("fill_angle", 30.f);          // the smart fill angle
+    if (a.rule == "height") {
+        if (!args.contains("from") || !args.contains("to")) throw std::runtime_error("the height rule needs from and to (mm above the plate)");
+        a.z_from = args["from"].get<double>(); a.z_to = args["to"].get<double>();
+        if (!(a.z_to > a.z_from)) throw std::runtime_error("to must be above from");
+    }
+    return a;
+}
+
 /** The place on a part nearest to `where` (plate mm): what the brush touches there. volume -1: no part. */
 struct BrushHit { int volume = -1; int facet = -1; Vec3f point = Vec3f::Zero(); double dist = 1e30; };
 inline BrushHit brush_hit(const ModelObject &mo, int copy, const Vec3d &where)
